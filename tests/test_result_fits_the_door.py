@@ -16,7 +16,45 @@ DOOR_BYTES = 1024 * 1024          # nginx client_max_body_size 1m on the gateway
 
 def test_the_result_bound_is_under_the_door():
     assert S._RESULT_MAX_BYTES < DOOR_BYTES
+    # Kernel carries at most 600 000 base64 chars per image (~450 KB raw)
+    assert ((T.IMAGE_MAX_BYTES + 2) // 3) * 4 <= T.IMAGE_MAX_B64_CHARS == 600_000
     assert T.IMAGE_MAX_BYTES * 4 // 3 + 64 * 1024 < S._RESULT_MAX_BYTES     # base64 of an image, and text beside it
+
+
+def test_cap_result_drops_legacy_png_before_images_and_trims_overflow():
+    img_a = {"data": "A" * 280_000, "mime_type": "image/jpeg", "label": "375px, вся страница"}
+    img_b = {"data": "B" * 280_000, "mime_type": "image/jpeg", "label": "768px, вся страница"}
+    img_c = {"data": "C" * 280_000, "mime_type": "image/jpeg", "label": "1440px, вся страница"}
+    # With legacy png_base64 duplicate (~280 KB), total exceeds 960 KB; dropping png_base64 makes all 3 images fit.
+    out = {
+        "req_id": "r-img",
+        "result": {
+            "ok": True,
+            "content": "inspect_page ok",
+            "images": [img_a, img_b, img_c],
+            "png_base64": "data:image/jpeg;base64," + img_c["data"],
+        },
+    }
+    capped = S._cap_result(out)
+    assert S._json_bytes(capped) <= S._RESULT_MAX_BYTES
+    assert capped["result"]["png_base64"] == ""
+    assert len(capped["result"]["images"]) == 3
+
+    # Even without png_base64, 4 x 300 KB images exceed 960 KB -> trims from the end and adds a note.
+    img_d = {"data": "D" * 300_000, "mime_type": "image/jpeg", "label": "1440px, низ"}
+    over = {
+        "req_id": "r-img2",
+        "result": {
+            "ok": True,
+            "content": "inspect_page ok",
+            "images": [img_a, img_b, img_c, img_d],
+            "png_base64": "",
+        },
+    }
+    capped2 = S._cap_result(over)
+    assert S._json_bytes(capped2) <= S._RESULT_MAX_BYTES
+    assert 1 <= len(capped2["result"]["images"]) < 4
+    assert "images trimmed" in capped2["result"]["content"]
 
 
 def test_a_result_over_the_door_is_cut_and_names_the_bound_in_its_own_unit():

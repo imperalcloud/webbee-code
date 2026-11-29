@@ -30,7 +30,24 @@ def test_view_image_native_vision(tmp_path):
     assert res.get("mime_type") == "image/png"
     assert res.get("size") == len(png_bytes)
     assert res.get("image_data") == base64.b64encode(png_bytes).decode("ascii")
-    assert "Native Vision Image Payload" in res["content"]
+    assert "Native Vision Image Payload" not in res["content"]
+    assert "sample.png" in res["content"]
+
+
+def test_view_image_unshrinkable_oversize_states_plainly(tmp_path):
+    from webbee import tools as T
+
+    ex = LocalToolExecutor(str(tmp_path))
+    bad_big = tmp_path / "corrupt_big.png"
+    bad_big.write_bytes(b"not a real raster image" * (T.IMAGE_MAX_BYTES // 10))
+
+    res = ex.run("view_image", {"path": "corrupt_big.png"})
+    assert res["ok"] is True
+    assert res.get("native_vision") is False
+    assert "image_data" not in res
+    assert "Native Vision Image Payload" not in res["content"]
+    assert "could not be shrunk" in res["content"]
+    assert "not attached" in res["content"]
 
 
 def test_web_search_missing_query(tmp_path):

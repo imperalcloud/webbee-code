@@ -111,6 +111,11 @@ def _cap_result(out: dict, limit: int = _RESULT_MAX_BYTES) -> dict:
     res = out.get("result")
     res = dict(res) if isinstance(res, dict) else {"ok": False, "content": str(res)}
     notes = []
+    # When a result carries both the new `images` list and legacy `png_base64`, drop the legacy duplicate first.
+    if isinstance(res.get("images"), list) and res.get("images") and isinstance(res.get("png_base64"), str) and res["png_base64"]:
+        res["png_base64"] = ""
+        if _json_bytes({"req_id": out.get("req_id"), "result": res}) <= limit:
+            return {"req_id": out.get("req_id"), "result": res}
     for key in [k for k, v in res.items() if k != "content" and isinstance(v, str) and len(v) > 64 * 1024]:
         size = len(res.pop(key))
         if key == "image_data":
@@ -119,6 +124,13 @@ def _cap_result(out: dict, limit: int = _RESULT_MAX_BYTES) -> dict:
                          f"{_size_words(limit)} a result can carry -- shrink or crop it and view it again]")
         else:
             notes.append(f"[{key} not sent: {size} bytes]")
+    if isinstance(res.get("images"), list) and res["images"] and _json_bytes({"req_id": out.get("req_id"), "result": res}) > limit:
+        orig_count = len(res["images"])
+        kept = list(res["images"])
+        while kept and _json_bytes({"req_id": out.get("req_id"), "result": {**res, "images": kept}}) > limit:
+            kept.pop()
+        res["images"] = kept
+        notes.append(f"[images trimmed: kept {len(kept)} of {orig_count} to fit {_size_words(limit)}]")
     content = str(res.get("content", ""))
     note = "\n".join(notes)
     capped = {"req_id": out.get("req_id"), "result": {**res, "content": content + ("\n" + note if note else "")}}

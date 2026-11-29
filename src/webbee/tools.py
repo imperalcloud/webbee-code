@@ -1478,14 +1478,30 @@ class LocalToolExecutor:
                 raw_bytes = f.read()
         except Exception as e:
             return {"ok": False, "content": f"failed to read image: {e}"}
-        # an image over what one result can carry is sent smaller, and said so (2026-11-27: a cover of 864 KB came
-        # back 413 -- the model then shrank it by hand with a script)
+        # Kernel carries up to 600 000 base64 chars (~435 KB raw) per image; shrink
+        # anything larger before sending, and state plainly in content if shrinking fails.
         shrunk = ""
+        attach_image = True
+        unshrunk_note = ""
         if len(raw_bytes) > IMAGE_MAX_BYTES:
             small = shrink_image(raw_bytes, IMAGE_MAX_BYTES)
             if small is not None:
                 raw_bytes, mime, shrunk = small[0], "image/jpeg", f" · shown as {small[1]}x{small[2]} JPEG"
-        b64_img = base64.b64encode(raw_bytes).decode("ascii")
+            else:
+                attach_image = False
+                unshrunk_note = (
+                    f"\nImage could not be shrunk under {human_size(IMAGE_MAX_BYTES)} "
+                    f"(file is {human_size(size)}); image not attached — only text/metadata is available."
+                )
+
+        b64_img = base64.b64encode(raw_bytes).decode("ascii") if attach_image else ""
+        if attach_image and len(b64_img) > IMAGE_MAX_B64_CHARS:
+            attach_image = False
+            b64_img = ""
+            unshrunk_note = (
+                f"\nEncoded image exceeds {IMAGE_MAX_B64_CHARS} base64 chars "
+                f"(file is {human_size(size)}); image not attached — only text/metadata is available."
+            )
 
         head = f"⟦ {rel} · {human_size(size)} · {mime or 'image'}{shrunk} ⟧"
 
@@ -1499,20 +1515,25 @@ class LocalToolExecutor:
             except Exception:
                 pass
 
+        content = head + unshrunk_note + (f"\n\nOCR / Text Context:\n{fallback_text}" if fallback_text else "")
         out = {
             "ok": True,
-            "native_vision": True,
+            "native_vision": attach_image,
             "mime_type": mime,
-            "image_data": b64_img,
             "size": size,
-            "content": f"{head}\n[Native Vision Image Payload: {rel} ({human_size(size)}, {mime})]" + (f"\n\nOCR / Text Context:\n{fallback_text}" if fallback_text else "")
+            "content": content,
         }
+        if attach_image:
+            out["image_data"] = b64_img
         return out
 
 
-# What one image may weigh in a result: base64 grows it by a third, and the result door takes 960 KB in all
-# (session._RESULT_MAX_BYTES) -- the rest is left for the text beside it.
-IMAGE_MAX_BYTES = 600 * 1024
+# What one image may weigh in a result: the kernel carries up to 600 000 base64
+# chars per image (~450 000 raw bytes). 435 KB raw encodes to 593 920 base64
+# chars -- guaranteed to fit the kernel's per-image cap and leave headroom under
+# session._RESULT_MAX_BYTES (960 KB).
+IMAGE_MAX_B64_CHARS = 600_000
+IMAGE_MAX_BYTES = 435 * 1024
 
 
 def shrink_image(raw: bytes, limit: int = IMAGE_MAX_BYTES):
@@ -1530,7 +1551,7 @@ def shrink_image(raw: bytes, limit: int = IMAGE_MAX_BYTES):
             flat.paste(rgba, mask=rgba.split()[3])
             im = flat
         for _ in range(8):
-            for quality in (85, 70):
+            for quality in (85, 70, 55):
                 buf = io.BytesIO()
                 im.save(buf, format="JPEG", quality=quality, optimize=True)
                 if buf.tell() <= limit:
