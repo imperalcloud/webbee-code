@@ -277,6 +277,16 @@ class RichSink:
         self._reconnect_since = None    # clock() at the moment the outage started
         self._turn_failed = False       # ERROR (not a user stop) ended the last turn (W1 front-3b)
         self._parked = False            # marathon PARKED this turn (W1 front-3b) -> end_turn keeps remote_pending
+        self._live_answer = ""          # transient streaming answer text (answer_delta frames)
+
+    def _output_pane(self):
+        pane = getattr(self.console, "_pane", None)
+        if pane is not None and hasattr(pane, "append_live_tail"):
+            return pane
+        bound = getattr(self._on_output, "__self__", None)
+        if bound is not None and hasattr(bound, "append_live_tail"):
+            return bound
+        return None
 
     def _nudge(self) -> None:
         """After output/state changes: let the pane follow the tail + redraw."""
@@ -363,6 +373,7 @@ class RichSink:
         self._step_index = 0
         self._step_records = {}
         self._step_gap = False     # the gap just below is the first step's own: none is added above its thought
+        self.clear_answer_delta()
         self.console.print()   # breathing room between the user's message and the response
         self._nudge()
 
@@ -411,6 +422,7 @@ class RichSink:
             done, total = self._todo_counts
             self._todos_inline(self.current_todos, total, done)
         self._todos_dirty = False
+        self.clear_answer_delta()
         final_text = _clean(final_text)
         if final_text:
             self.console.print()   # separation before the focus block
@@ -702,6 +714,7 @@ class RichSink:
         self._current = ""
         self.current_todos.clear()
         self._todos_dirty = False
+        self.clear_answer_delta()
         self._nudge()
 
     def abort(self) -> None:
@@ -710,6 +723,7 @@ class RichSink:
         too — the stream is gone, their dequeue frames can never arrive."""
         self._busy = False
         self.remote_pending.clear()
+        self.clear_answer_delta()
         self._nudge()
 
     # ---- TurnSink -------------------------------------------------------
@@ -732,6 +746,27 @@ class RichSink:
         room = trunc(self.console.width, 0.7, 70)
         self._current = "💭 " + (text if len(text) <= room else "…" + text[-(room - 1):])
         self._nudge()
+
+    def answer_delta(self, text: str) -> None:
+        """Incremental live answer text (Guide lead-in / streaming answer):
+        appended to OutputPane's transient live tail and replaced by the
+        complete Markdown answer at end_turn without duplication."""
+        clean = _clean(text)
+        if not clean:
+            return
+        self._live_answer += clean
+        pane = self._output_pane()
+        if pane is not None:
+            pane.append_live_tail(clean)
+        else:
+            self._nudge()
+
+    def clear_answer_delta(self) -> None:
+        """Clear any unfinished live answer tail (end_turn, abort, or broken stream)."""
+        self._live_answer = ""
+        pane = self._output_pane()
+        if pane is not None:
+            pane.clear_live_tail()
 
     def tool_output(self, line: str) -> None:
         """The newest line a running local command printed: shown on the live line beside the command, so a long

@@ -22,9 +22,11 @@ from webbee.frames import (
     marathon_note,
     render_foreign_frame,
     render_todo_frame,
+    show_answer_delta,
     show_thinking,
     show_tool_result,
     show_thinking_live,
+    clear_answer_delta,
     stop_report_lines,
 )
 
@@ -675,6 +677,8 @@ class AgentSession:
         _quiet_noted = False
         _held_final = ""                    # the newest answer of a marathon turn, shown if a stop follows it
         self.last_end = ""                  # how this turn ended, once the kernel says it
+        _got_final = False                  # True once a terminal final/marathon_complete arrived
+        _answer_turn_seq = None             # latest turn_seq seen on answer_delta frames
         try:
             while True:
                 if carry_frame is not None:
@@ -878,6 +882,19 @@ class AgentSession:
                 elif ftype == "thinking_delta":  # the thought as it is being written -> the live line
                     show_thinking_live(sink, _tag, frame)
 
+                elif ftype == "answer_delta":  # live answer chunk (Guide lead-in / streaming words) -> live tail
+                    _ftid = frame.get("task_id", "")
+                    if _ftid and self._task_id and _ftid != self._task_id:
+                        continue
+                    _seq = frame.get("turn_seq")
+                    if isinstance(_seq, int) and not isinstance(_seq, bool):
+                        if _answer_turn_seq is not None and _seq < _answer_turn_seq:
+                            continue
+                        if _answer_turn_seq is not None and _seq > _answer_turn_seq:
+                            clear_answer_delta(sink)
+                        _answer_turn_seq = _seq
+                    show_answer_delta(sink, frame)
+
                 elif ftype == "progress":  # P2 — dual-reads llm_text (v2) / text (legacy)
                     _text = _progress_text(frame)
                     sink.progress(_tag + _text if _text else "")
@@ -945,6 +962,7 @@ class AgentSession:
                     _note = getattr(sink, "note", None)
                     if _facts and _note is not None:
                         _note("\n".join(["⏸ The work waits on you. What the kernel holds:", *_facts]))
+                    _got_final = True
                     return frame.get("text", "")
 
                 elif ftype in _MARATHON_FACT_TYPES:  # U4 — marathon plan/milestone/pause/todo
@@ -991,6 +1009,7 @@ class AgentSession:
                         # kept: when a stop follows it (marathon_paused), this text is all the person gets to
                         # read of why the work stopped -- it was dropped, and the stop showed as one line with
                         # nothing under it (live 2026-11-19: nine stops, each answered by a bare "continue")
+                        clear_answer_delta(sink)
                         _held_final = (_tag + str(frame.get("text") or "")) if frame.get("text") else _held_final
                         continue
                     # I-VISIBLE-ASSISTANT-QUESTION: stash the kernel's own
@@ -1000,11 +1019,14 @@ class AgentSession:
                     # with no support for the field (a bare test double)
                     # just never sees the attribute -- harmless getattr.
                     setattr(sink, "_awaits_reply", bool(frame.get("awaits_reply")))
+                    _got_final = True
                     _text = frame.get("text", "")
                     return _tag + _text if _text else ""
         finally:
             # Never leak a pulled-ahead __anext__ past the loop (e.g. an
             # exit while a consent race's carry is still pending).
+            if not _got_final:
+                clear_answer_delta(sink)
             if carry_task is not None:
                 await _retire(carry_task)
 

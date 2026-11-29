@@ -47,6 +47,8 @@ class OutputPane:
 
             def clear(self, *a, **kw):
                 pane_records.clear()
+                pane._live_tail = ""
+                pane._live_tail_cache = ("", 0, [], [])
                 pane._reset_buffer()                # StringIO + caches reset (Task 3 builds on it)
 
             def record_count(self) -> int:
@@ -66,6 +68,9 @@ class OutputPane:
         self.console = _RecordingConsole(file=self._io, force_terminal=True,
                                          color_system="truecolor", width=width,
                                          highlight=False)
+        self.console._pane = self
+        self._live_tail = ""               # transient streaming answer tail (not in _io/_records)
+        self._live_tail_cache = ("", 0, [], [])  # (text, width, ansi_lines, plain_lines)
         self._ANSI = ANSI
         self._lines_cache = (0, [""])      # (write-pos, split-lines) — memoize the split
         self._offset = 0                   # index of the top visible line
@@ -130,11 +135,79 @@ class OutputPane:
         (a, b) = self._sel
         return (a, b) if a <= b else (b, a)
 
+    # ---- live streaming answer tail -------------------------------------
+    @property
+    def live_tail(self) -> str:
+        """Current transient streaming answer text, or '' when idle."""
+        return self._live_tail
+
+    def append_live_tail(self, text: str) -> None:
+        """Append one incremental answer_delta chunk to the live tail and follow it."""
+        if not text:
+            return
+        self._live_tail += text
+        self.notify()
+
+    def set_live_tail(self, text: str) -> None:
+        """Replace the transient live tail text and redraw."""
+        text = text or ""
+        if text == self._live_tail:
+            return
+        self._live_tail = text
+        self.notify()
+
+    def clear_live_tail(self) -> None:
+        """Clear the transient live tail (on end_turn, abort, or interrupted turn)."""
+        if not self._live_tail:
+            return
+        self._live_tail = ""
+        self._live_tail_cache = ("", 0, [], [])
+        self.notify()
+
+    def _render_live_tail(self) -> tuple[list[str], list[str]]:
+        if not self._live_tail:
+            return [], []
+        w = self.console.width
+        ctext, cw, c_ansi, c_plain = self._live_tail_cache
+        if ctext == self._live_tail and cw == w:
+            return c_ansi, c_plain
+        import io
+        import re
+        from rich.console import Console
+        from rich.padding import Padding
+        from rich.text import Text
+        buf = io.StringIO()
+        tmp = Console(file=buf, force_terminal=True, color_system="truecolor",
+                      width=w, highlight=False)
+        tmp.print(Text("  🐝 Webbee", style="bold yellow"))
+        tmp.print(Padding(Text(self._live_tail), (0, 0, 0, 2)))
+        raw = buf.getvalue()
+        if raw.endswith("\n"):
+            raw = raw[:-1]
+        ansi_lines = raw.split("\n")
+        plain_lines = re.sub(r"\x1b\[[0-9;]*m", "", raw).split("\n")
+        self._live_tail_cache = (self._live_tail, w, ansi_lines, plain_lines)
+        return ansi_lines, plain_lines
+
+    def _display_lines(self) -> list[str]:
+        base = self._all_lines()
+        if not self._live_tail:
+            return base
+        ansi_tail, _ = self._render_live_tail()
+        return base + ansi_tail
+
+    def _display_plain_lines(self) -> list[str]:
+        base = self._plain_lines()
+        if not self._live_tail:
+            return base
+        _, plain_tail = self._render_live_tail()
+        return base + plain_tail
+
     def _formatted(self):
         ri = self.window.render_info
         if ri is not None and ri.window_height:
             self._view_h = ri.window_height
-        lines = self._all_lines()
+        lines = self._display_lines()
         h = max(1, self._view_h)
         off = max(0, min(self._offset, max(0, len(lines) - h)))
         self._offset = off
@@ -143,7 +216,7 @@ class OutputPane:
             return self._ANSI("\n".join(visible))
         # A drag is in progress — overlay reverse-video on the selected columns.
         (y1, x1), (y2, x2) = self._norm_sel()
-        plain = self._plain_lines()
+        plain = self._display_plain_lines()
         out = []
         for vi, aln in enumerate(range(off, off + len(visible))):
             if y1 <= aln <= y2 and aln < len(plain):
@@ -157,7 +230,7 @@ class OutputPane:
         return self._ANSI("\n".join(out))
 
     def scroll(self, delta: int) -> None:
-        lines = self._all_lines()
+        lines = self._display_lines()
         max_off = max(0, len(lines) - max(1, self._view_h))
         self._offset = max(0, min(self._offset + delta, max_off))
         self._follow = self._offset >= max_off   # re-arm tail-follow once back at bottom
@@ -192,7 +265,7 @@ class OutputPane:
     def notify(self) -> None:
         """After each sink print: follow the tail unless the user scrolled up."""
         self._trim()
-        lines = self._all_lines()
+        lines = self._display_lines()
         max_off = max(0, len(lines) - max(1, self._view_h))
         self._offset = max_off if self._follow else min(self._offset, max_off)
         self._invalidate()
@@ -234,9 +307,9 @@ class OutputPane:
         spans = self._record_lines
         if 0 <= rec < len(spans):
             inside = max(0, min(inside, spans[rec] - 1))    # the record may have grown or shrunk around the line
-            max_off = max(0, len(self._all_lines()) - max(1, self._view_h))
+            max_off = max(0, len(self._display_lines()) - max(1, self._view_h))
             self._offset = max(0, min(base + sum(spans[:rec]) + inside - screen_row, max_off))
-        at_tail = self._offset >= max(0, len(self._all_lines()) - max(1, self._view_h))
+        at_tail = self._offset >= max(0, len(self._display_lines()) - max(1, self._view_h))
         self._follow = follow and at_tail
         self._invalidate()
 
@@ -245,7 +318,7 @@ class OutputPane:
         that can (webbee.expand.Expandable -- an action's line, a long diff) and is returned. False: nothing there opens. The
         view stays on the clicked record: the ring is replayed at the same width, anchored by record as a reflow
         is; lines before the ring are no records any more and open nothing."""
-        if line < self._ring_base_lines or not self._records:
+        if line < self._ring_base_lines or line >= len(self._all_lines()) or not self._records:
             return False
         idx = self._record_at_line(line)
         if not 0 <= idx < len(self._records):
@@ -297,7 +370,7 @@ class OutputPane:
         finally:
             self._replaying = False
         self._record_lines = spans
-        max_off = max(0, len(self._all_lines()) - max(1, self._view_h))
+        max_off = max(0, len(self._display_lines()) - max(1, self._view_h))
         if pre_ring:
             self._offset = min(old_offset, max_off)   # pre-ring lines don't re-wrap — no anchor math
         else:
@@ -372,7 +445,7 @@ class OutputPane:
     def _selected_text(self, start, end) -> str:
         """Plain text (ANSI stripped) covered by a drag. start/end are
         ABSOLUTE (line, col) pairs already resolved by the caller — no offset conversion happens here."""
-        lines = self._plain_lines()
+        lines = self._display_plain_lines()
         n = len(lines)
         if n == 0:
             return ""

@@ -98,6 +98,36 @@ def show_thinking_live(sink, tag: str, frame: dict) -> None:
             pass
 
 
+def show_answer_delta(sink, frame: dict) -> None:
+    """Live answer chunk (frame ``answer_delta``): incremental text appended to
+    the live tail while the turn is running; replaced by the complete ``final``
+    answer at end_turn without duplication. A minimal sink without
+    ``answer_delta`` ignores it; a bad frame or sink error never breaks the
+    stream loop."""
+    fn = getattr(sink, "answer_delta", None)
+    if fn is None or not isinstance(frame, dict):
+        return
+    text = frame.get("text")
+    if not isinstance(text, str) or not text:
+        return
+    try:
+        fn(text)
+    except Exception:
+        pass
+
+
+def clear_answer_delta(sink) -> None:
+    """Drop any unfinished live answer tail (interrupted turn without ``final``
+    or between marathon milestones). Guarded for minimal sinks."""
+    fn = getattr(sink, "clear_answer_delta", None)
+    if fn is None:
+        return
+    try:
+        fn()
+    except Exception:
+        pass
+
+
 def show_thinking(sink, tag: str, text: str, tier: str, frame: dict) -> None:
     """Hand a thinking frame to the sink: by its parts when the frame names them and the sink can take them -- the
     words for the person large, the step's protocol small, a provider's own reasoning not at all; whole, as
