@@ -10,8 +10,17 @@ from rich.panel import Panel
 from rich.text import Text
 
 from webbee.banner_art import WEBBEE_CODE
+from webbee import i18n
 from webbee.sizing import trunc
 from webbee.pricing_constants import estimate_action_cost
+from webbee.ui_tokens import (
+    GLYPHS,
+    GridFooter,
+    GridHeader,
+    format_credits,
+    renders_block,
+    style_for,
+)
 
 _GUTTER = 2   # left margin (cols) — the single consistent transcript gutter.
               # Chrome lines prefix a 2-space string ("  "); block renderables
@@ -229,12 +238,15 @@ class RichSink:
     _nudge() is a harmless no-op and consent uses the injected input_fn."""
 
     def __init__(self, console=None, *, live_enabled=True, input_fn=input,
-                 clock=time.monotonic, on_output=None):
+                 clock=time.monotonic, on_output=None, lang: str | None = None,
+                 time_fn=None):
         self.console = console or Console()
         self._live_enabled = live_enabled
         self._input = input_fn
         self._clock = clock
         self._on_output = on_output      # pane.notify (scroll+redraw) in the dock
+        self._lang = lang                # optional explicit UI language override ("en"|"ru")
+        self._time_fn = time_fn          # optional () -> "HH:MM:SS" override (deterministic tests)
         self.tokens = 0
         self.credits = 0
         self.session_tokens = 0
@@ -295,7 +307,19 @@ class RichSink:
         else:
             _invalidate()
 
+    def _ui_lang(self) -> str:
+        return i18n.resolve_lang(explicit=self._lang)
+
+    def _wall_hms(self) -> str:
+        if callable(self._time_fn):
+            return str(self._time_fn())
+        return time.strftime("%H:%M:%S")
+
+    def _style(self, role: str) -> str:
+        return style_for(role, console=self.console)
+
     # ---- welcome ------------------------------------------------------------
+    @renders_block("speech")
     def welcome(self, account, cwd: str, surface: str) -> None:
         """One-time launch splash, trimmed to what a human actually needs:
         the WEBBEE CODE logo (the brand), ONE identity line (who am I / plan —
@@ -306,51 +330,59 @@ class RichSink:
         screen — clearing there would corrupt it).
 
         Every line is wrapped in `Align.center` (W2 front-2, replay-safe)
-        instead of a baked `.center(w)` string: the OLD approach froze the
-        BOOT width's padding into literal leading spaces, so a resize replay
-        (OutputPane.reflow re-prints every retained record at the NEW width)
-        left the splash off-center — Align re-centers on every replay because
-        it measures the renderable and pads fresh against the console's
-        width at PRINT time, not at construction time."""
+        instead of a baked `.center(w)` string."""
         if self._on_output is None:
             self.console.clear()
 
+        if getattr(account, "signed_in", False) and getattr(account, "lang", ""):
+            i18n.set_account_lang(account.lang)
+
+        lang = self._ui_lang()
+        brand_s = self._style("brand")
+        accent_s = self._style("accent")
+        muted_s = self._style("muted")
+        text_s = self._style("text")
+
         self.console.print()
-        self.console.print(Align.center(Text(WEBBEE_CODE, style=f"bold {_BEE}")))
-        self.console.print(Align.center(Text("🐝", style=f"bold {_BEE}")))
-        self.console.print(Align.center(Text("ICNLI AI Cloud OS · Agent", style=f"bold {_ACCENT}")))
-        self.console.print(Align.center(Text("·  i m p e r a l . i o  ·", style="dim")))
+        self.console.print(Align.center(Text(WEBBEE_CODE, style=brand_s)))
+        self.console.print(Align.center(Text("🐝", style=brand_s)))
+        self.console.print(Align.center(Text("ICNLI AI Cloud OS · Agent", style=accent_s)))
+        self.console.print(Align.center(Text("·  i m p e r a l . i o  ·", style=muted_s)))
         self.console.print()
         if account.signed_in:
             who = account.email or ""
             if account.nickname:
                 who += f" · @{account.nickname}"
             if account.plan:
-                who += f" · {account.plan} plan"
+                who += f" · {i18n.t('welcome_plan', lang=lang, plan=account.plan)}"
                 if account.plan_status and account.plan_status != "active":
                     who += f" ({account.plan_status})"
             self.console.print(Align.center(
-                Text.assemble(("Signed in as ", "dim"), (who, "white"))))
+                Text.assemble((i18n.t("welcome_signed_in", lang=lang), muted_s), (who, text_s))))
         else:
-            self.console.print(Align.center(Text("not signed in — /login", style="dim")))
+            self.console.print(Align.center(Text(i18n.t("welcome_not_signed_in", lang=lang), style=muted_s)))
         self.console.print()
-        self.console.print(Align.center(Text(WELCOME_PRIVACY, style="white")))
-        self.console.print(Align.center(Text(WELCOME_PRIVACY_DETAIL, style="dim")))
+        self.console.print(Align.center(Text(i18n.t("welcome_privacy", lang=lang), style=text_s)))
+        self.console.print(Align.center(Text(i18n.t("welcome_privacy_detail", lang=lang), style=muted_s)))
         self.console.print()
-        self.console.print(Align.center(Text(WELCOME_HINT, style="dim")))
+        self.console.print(Align.center(Text(i18n.t("welcome_hint", lang=lang), style=muted_s)))
         self.console.print()
         self._nudge()
 
+    @renders_block("speech")
     def banner(self) -> None:
         """The Webbee Code brand logo, printed at the top of every NEW session
         tab (0.3.29) so each tab opens with the logo the launch splash has
         always carried — just the brand block, no identity/privacy (those stay
         on the one-time boot `welcome`). Align.center = reflow-safe."""
+        brand_s = self._style("brand")
+        accent_s = self._style("accent")
+        muted_s = self._style("muted")
         self.console.print()
-        self.console.print(Align.center(Text(WEBBEE_CODE, style=f"bold {_BEE}")))
-        self.console.print(Align.center(Text("🐝", style=f"bold {_BEE}")))
-        self.console.print(Align.center(Text("ICNLI AI Cloud OS · Agent", style=f"bold {_ACCENT}")))
-        self.console.print(Align.center(Text("·  i m p e r a l . i o  ·", style="dim")))
+        self.console.print(Align.center(Text(WEBBEE_CODE, style=brand_s)))
+        self.console.print(Align.center(Text("🐝", style=brand_s)))
+        self.console.print(Align.center(Text("ICNLI AI Cloud OS · Agent", style=accent_s)))
+        self.console.print(Align.center(Text("·  i m p e r a l . i o  ·", style=muted_s)))
         self.console.print()
         self._nudge()
 
@@ -392,6 +424,7 @@ class RichSink:
         remove them by iid as the kernel drains."""
         self._parked = True
 
+    @renders_block("speech", "question")
     def end_turn(self, final_text: str) -> None:
         # I-VISIBLE-ASSISTANT-QUESTION: pop the fact session.py stashed on
         # THIS call (set-then-consumed, never lingers past one turn) --
@@ -424,28 +457,56 @@ class RichSink:
         self._todos_dirty = False
         self.clear_answer_delta()
         final_text = _clean(final_text)
+        lang = self._ui_lang()
+        block_kind = "question" if (_awaits_reply and final_text) else "speech"
         if final_text:
-            self.console.print()   # separation before the focus block
+            if self._tools or self._step_gap:
+                self.console.print()   # separation after steps before the focus block
             from webbee.expand import Copyable
-            _head = Text("  🐝 Webbee", style=f"bold {_BEE}")
-            _head.append("   ⧉ click to copy the whole answer", style="dim grey50")
-            self.console.print(Copyable(_head, final_text.strip()))
-            self.console.print(_pad(Markdown(final_text)))   # body aligns to the same 2-col gutter as the header
-            if _awaits_reply:
-                # Reuses ask_yes_no's own visual weight (⚠ + bold accent) so
-                # a real end-of-turn question is impossible to mistake for
-                # plain narration -- but this is NOT a blocking consent
-                # prompt (no future armed): the user just types their next
-                # message normally: the pinned input is already open.
-                self.console.print(_pad(Text("⚠ waiting for your reply", style=f"bold {_BEE}")))
+            title = i18n.t("needs_reply", lang=lang) if _awaits_reply else i18n.t("speaker_webbee", lang=lang)
+            glyph_key = "question" if _awaits_reply else "brand"
+            header = GridHeader(
+                block_kind=block_kind,
+                title=title,
+                glyph_key=glyph_key,
+                meta=self._wall_hms(),
+                action=f"{GLYPHS['copy']} {i18n.t('copy', lang=lang)}",
+                action_narrow=GLYPHS["copy"],
+            )
+            self.console.print(Copyable(header, final_text.strip()))
+            self.console.print(Padding(Markdown(final_text), (0, 0, 0, 4)))
         elapsed = self._elapsed()
         self.session_tokens += self.tokens
         self.session_credits += self.credits
-        noun = "action" if self._tools == 1 else "actions"
-        self.console.print(Text(
-            f"  {elapsed:.1f}s · {self._tools} {noun} · {_fmt_tokens(self.tokens)} tok"
-            f" · session {_fmt_tokens(self.session_tokens)} tok",
-            style="dim"))
+        elapsed_str = i18n.fmt_elapsed(elapsed, lang=lang)
+        actions_wide = i18n.fmt_actions(self._tools, lang=lang, narrow=False)
+        actions_narrow = i18n.fmt_actions(self._tools, lang=lang, narrow=True)
+        tok_str = i18n.t("footer_tokens", lang=lang, tokens=_fmt_tokens(self.tokens))
+        cr_val = format_credits(self.credits)
+        cr_str = i18n.t("footer_credits", lang=lang, credits=cr_val) if cr_val else ""
+        sess_str = (
+            i18n.t("footer_session", lang=lang, tokens=_fmt_tokens(self.session_tokens))
+            if self.session_tokens > 0
+            else ""
+        )
+
+        wide_parts = [elapsed_str, actions_wide, tok_str]
+        narrow_parts = [elapsed_str, actions_narrow, tok_str]
+        if cr_str:
+            wide_parts.append(cr_str)
+            narrow_parts.append(cr_str)
+        if sess_str and not _awaits_reply:
+            wide_parts.append(sess_str)
+
+        trailing = i18n.t("waiting_reply", lang=lang) if _awaits_reply else ""
+        self.console.print(
+            GridFooter(
+                block_kind=block_kind,
+                summary=" · ".join(wide_parts),
+                summary_narrow=" · ".join(narrow_parts),
+                trailing=trailing,
+            )
+        )
         self.console.print()   # breathing room before the next prompt
         self._nudge()
 
@@ -537,15 +598,16 @@ class RichSink:
         self.console.print(_pad(body))
         self._nudge()
 
+    @renders_block("speech")
     def user_echo(self, text: str) -> None:
-        """Commit the just-sent user message as its own clearly-readable line
-        with a background bar (NOT boxed like the live input) so it stands out
-        as 'what I sent' in the scrollback."""
-        t_now = time.strftime("%H:%M:%S")
-        self.console.print(_pad(Text.assemble(
-            (f"{t_now} ", "dim grey50"),
-            (" ❯ " + _clean(text) + " ", "bold white on grey30"),
-        )))
+        """Commit the just-sent user message as a clean unboxed speech line
+        using terminal-default text color (readable on dark and light themes)."""
+        t_now = self._wall_hms()
+        line = Text()
+        line.append(f"{GLYPHS['user']} ", style=self._style("brand"))
+        line.append(_clean(text), style=self._style("text"))
+        line.append(f" · {t_now}", style=self._style("muted"))
+        self.console.print(_pad(line))
         self._nudge()
 
     def remote_queued(self, origin: str, text: str, iid: str) -> None:
@@ -783,6 +845,7 @@ class RichSink:
         self._current = "💭 " + (text if len(text) <= room else "…" + text[-(room - 1):])
         self._nudge()
 
+    @renders_block("speech")
     def answer_delta(self, text: str) -> None:
         """Incremental live answer text (Guide lead-in / streaming answer):
         appended to OutputPane's transient live tail and replaced by the

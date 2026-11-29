@@ -99,8 +99,16 @@ _CATALOG: dict[str, dict[str, str]] = {
         "footer_actions_compact": "{count} act.",
         "footer_tokens": "{tokens} tok",
         "footer_credits": "{credits} cr",
+        "footer_session": "session {tokens} tok",
         "duration_ms": "{ms}ms",
         "duration_s": "{s}s",
+        # Welcome banner
+        "welcome_signed_in": "Signed in as ",
+        "welcome_not_signed_in": "not signed in — /login",
+        "welcome_plan": "{plan} plan",
+        "welcome_privacy": "🔒 Your work stays yours — never sold, never training data.",
+        "welcome_privacy_detail": "PII is masked before it reaches the model.",
+        "welcome_hint": "Type a task — Webbee runs it to completion · /help · Ctrl-D to exit",
         # Block labels: error & reconnect
         "error_title": "Error",
         "warning_title": "Warning",
@@ -163,8 +171,16 @@ _CATALOG: dict[str, dict[str, str]] = {
         "footer_actions_compact": "{count} действ.",
         "footer_tokens": "{tokens} ток",
         "footer_credits": "{credits} cr",
+        "footer_session": "сессия {tokens} ток",
         "duration_ms": "{ms}мс",
         "duration_s": "{s}с",
+        # Welcome banner
+        "welcome_signed_in": "Вход: ",
+        "welcome_not_signed_in": "не выполнен вход — /login",
+        "welcome_plan": "тариф {plan}",
+        "welcome_privacy": "🔒 Твои данные остаются твоими — не продаются и не идут в обучение.",
+        "welcome_privacy_detail": "Персональные данные маскируются до отправки модели.",
+        "welcome_hint": "Напиши задачу — Webbee доведёт её до результата · /help · Ctrl-D для выхода",
         # Block labels: error & reconnect
         "error_title": "Ошибка",
         "warning_title": "Внимание",
@@ -241,7 +257,7 @@ def fmt_actions(count: int, *, lang: str | None = None, narrow: bool = False) ->
 
 
 def fmt_duration(seconds: float, *, lang: str | None = None) -> str:
-    """Format a duration in the active UI language (``14ms``/``14мс`` or ``2.8s``/``2.8с``)."""
+    """Format a step duration in the active UI language (``14ms``/``14мс`` or ``2.8s``/``2.8с``)."""
     active = resolve_lang(explicit=lang)
     sec = max(0.0, float(seconds))
     if sec < 1.0:
@@ -250,28 +266,8 @@ def fmt_duration(seconds: float, *, lang: str | None = None) -> str:
     return t("duration_s", lang=active, s=f"{sec:.1f}")
 
 
-def fmt_actions(count: int, *, lang: str | None = None, narrow: bool = False) -> str:
-    """Format an action count cleanly in ``en`` or ``ru`` (including Russian plurals)."""
-    n = max(0, int(count))
-    active = resolve_lang(explicit=lang)
-    if narrow:
-        return t("footer_actions_compact", lang=active, count=n)
-    if active == "ru":
-        mod100 = n % 100
-        mod10 = n % 10
-        if mod10 == 1 and mod100 != 11:
-            return f"{n} действие"
-        if 2 <= mod10 <= 4 and not (12 <= mod100 <= 14):
-            return f"{n} действия"
-        return f"{n} действий"
-    return t("footer_actions_one", lang=active) if n == 1 else t("footer_actions_many", lang=active, count=n)
-
-
-def fmt_duration(seconds: float, *, lang: str | None = None) -> str:
-    """Format a duration in the active UI language (``14ms``/``14мс`` or ``2.8s``/``2.8с``)."""
+def fmt_elapsed(seconds: float, *, lang: str | None = None) -> str:
+    """Format a turn elapsed duration in seconds (``0.0s``/``0.0с``, ``2.8s``/``2.8с``)."""
     active = resolve_lang(explicit=lang)
     sec = max(0.0, float(seconds))
-    if sec < 1.0:
-        ms = max(1, int(round(sec * 1000)))
-        return t("duration_ms", lang=active, ms=ms)
     return t("duration_s", lang=active, s=f"{sec:.1f}")

@@ -167,26 +167,45 @@ class OutputPane:
     def _render_live_tail(self) -> tuple[list[str], list[str]]:
         if not self._live_tail:
             return [], []
+        from webbee import i18n
+        from webbee.ui_tokens import GLYPHS, block_header, resolve_color_mode
         w = self.console.width
-        ctext, cw, c_ansi, c_plain = self._live_tail_cache
-        if ctext == self._live_tail and cw == w:
-            return c_ansi, c_plain
+        lang = i18n.resolve_lang()
+        mode = resolve_color_mode(console=self.console)
+        cache_key = (self._live_tail, w, lang, mode)
+        if len(self._live_tail_cache) == 4 and self._live_tail_cache[0] == cache_key:
+            return self._live_tail_cache[2], self._live_tail_cache[3]
         import io
         import re
         from rich.console import Console
         from rich.padding import Padding
         from rich.text import Text
         buf = io.StringIO()
-        tmp = Console(file=buf, force_terminal=True, color_system="truecolor",
-                      width=w, highlight=False)
-        tmp.print(Text("  🐝 Webbee", style="bold yellow"))
-        tmp.print(Padding(Text(self._live_tail), (0, 0, 0, 2)))
+        tmp = Console(
+            file=buf,
+            force_terminal=(mode != "none"),
+            no_color=(mode == "none"),
+            color_system=None if mode == "none" else ("standard" if mode == "ansi16" else "truecolor"),
+            width=w,
+            highlight=False,
+        )
+        head = block_header(
+            "speech",
+            i18n.t("speaker_webbee", lang=lang),
+            width=w,
+            glyph_key="brand",
+            meta=f"{GLYPHS['collapsed']} {i18n.t('streaming_badge', lang=lang)}",
+            console=tmp,
+            color_mode=mode,
+        )
+        tmp.print(head)
+        tmp.print(Padding(Text(self._live_tail), (0, 0, 0, 4)))
         raw = buf.getvalue()
         if raw.endswith("\n"):
             raw = raw[:-1]
         ansi_lines = raw.split("\n")
         plain_lines = re.sub(r"\x1b\[[0-9;]*m", "", raw).split("\n")
-        self._live_tail_cache = (self._live_tail, w, ansi_lines, plain_lines)
+        self._live_tail_cache = (cache_key, w, ansi_lines, plain_lines)
         return ansi_lines, plain_lines
 
     def _display_lines(self) -> list[str]:

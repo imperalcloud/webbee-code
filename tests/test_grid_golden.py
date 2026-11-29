@@ -1,0 +1,318 @@
+"""Golden snapshot & invariant tests for terminal-grid-v2 blocks (60/80/120 cols, ru/en, NO_COLOR/ansi16)."""
+from __future__ import annotations
+
+import io
+import re
+
+import pytest
+from prompt_toolkit.formatted_text import to_formatted_text
+from rich.cells import cell_len
+from rich.console import Console
+
+from webbee.account import Account
+from webbee.output_pane import OutputPane
+from webbee.render import RichSink
+from webbee.ui_tokens import BLOCK_KINDS, GLYPHS, NARROW_WIDTH
+
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+_CYRILLIC_RE = re.compile(r"[а-яА-ЯёЁ]")
+_EN_LEAKS_IN_RU = (
+    "waiting for your reply",
+    "waiting for reply",
+    "click to copy",
+    "click for all",
+    "actions",
+    "session ",
+    "Signed in as",
+)
+
+
+def _strip_ansi(text: str) -> str:
+    return _ANSI_RE.sub("", text)
+
+
+def _make_sink(
+    *,
+    width: int = 80,
+    lang: str = "ru",
+    mode: str = "truecolor",
+    clock_vals: tuple[float, ...] = (10.0, 12.8),
+) -> tuple[RichSink, io.StringIO]:
+    buf = io.StringIO()
+    con = Console(
+        file=buf,
+        width=width,
+        force_terminal=(mode != "none"),
+        no_color=(mode == "none"),
+        color_system=None if mode == "none" else ("standard" if mode == "ansi16" else "truecolor"),
+        highlight=False,
+    )
+    it = iter(clock_vals)
+    last = clock_vals[-1]
+
+    def _clk() -> float:
+        nonlocal last
+        try:
+            last = next(it)
+        except StopIteration:
+            pass
+        return last
+
+    sink = RichSink(
+        console=con,
+        live_enabled=False,
+        input_fn=lambda p: "",
+        clock=_clk,
+        lang=lang,
+        time_fn=lambda: "14:46:24",
+    )
+    return sink, buf
+
+
+def _assert_grid_geometry(raw: str, width: int, *, no_color: bool = False) -> list[str]:
+    assert "│" not in raw, "vertical box wall U+2502 breaks mouse-drag copy"
+    if no_color:
+        assert "\x1b[" not in raw, "NO_COLOR output must contain zero ANSI escape codes"
+    plain_lines = [_strip_ansi(ln).rstrip(" ") for ln in raw.splitlines()]
+    non_empty = [ln for ln in plain_lines if ln.strip()]
+    assert non_empty, "rendered output is empty"
+    for ln in non_empty:
+        assert cell_len(ln) <= width, f"line overflows width={width}: ({cell_len(ln)}) {ln!r}"
+        if ln.startswith("  ─ "):
+            assert cell_len(ln) == width, (
+                f"rule header/footer must span exact width={width}, got {cell_len(ln)}: {ln!r}"
+            )
+    return non_empty
+
+
+# ---- Golden snapshots: speech & question (Commit 2) -------------------------
+
+_GOLDEN_SPEECH_RU_80 = [
+    "  ❯ Проверь почту · 14:46:24",
+    "  ─ ✦ Webbee · 14:46:24  ⧉ копировать ──────────────────────────────────────────",
+    "    Нашла 1 срочное письмо от Stripe: инвойс #91 на $48.",
+    "  ─ 2.8с · 2 действия · 420 ток · 0.10 cr · сессия 420 ток ─────────────────────",
+]
+
+_GOLDEN_SPEECH_RU_60 = [
+    "  ❯ Проверь почту · 14:46:24",
+    "  ─ ✦ Webbee · 14:46:24  ⧉ ─────────────────────────────────",
+    "    Нашла 1 срочное письмо от Stripe: инвойс #91 на $48.",
+    "  ─ 2.8с · 2 действ. · 420 ток · 0.10 cr ───────────────────",
+]
+
+_GOLDEN_SPEECH_EN_80 = [
+    "  ❯ Check mail · 14:46:24",
+    "  ─ ✦ Webbee · 14:46:24  ⧉ copy ────────────────────────────────────────────────",
+    "    Found 1 urgent email from Stripe: invoice #91 for $48.",
+    "  ─ 2.8s · 2 actions · 420 tok · 0.10 cr · session 420 tok ─────────────────────",
+]
+
+_GOLDEN_QUESTION_RU_80 = [
+    "  ─ ? Нужен твой ответ · 14:46:24  ⧉ копировать ────────────────────────────────",
+    "    Почтовый сервер не ответил за 10с. Повторить попытку?",
+    "  ─ 2.8с · 1 действие · 190 ток · 0.05 cr · ждёт ответа ────────────────────────",
+]
+
+_GOLDEN_QUESTION_RU_60 = [
+    "  ─ ? Нужен твой ответ · 14:46:24  ⧉ ───────────────────────",
+    "    Почтовый сервер не ответил за 10с. Повторить попытку?",
+    "  ─ 2.8с · 1 действ. · 190 ток · 0.05 cr · ждёт ответа ─────",
+]
+
+_GOLDEN_QUESTION_EN_80 = [
+    "  ─ ? Waiting for your reply · 14:46:24  ⧉ copy ────────────────────────────────",
+    "    Mail server timed out after 10s. Retry now?",
+    "  ─ 2.8s · 1 action · 190 tok · 0.05 cr · waiting for reply ────────────────────",
+]
+
+
+def _render_speech_turn(width: int, lang: str, mode: str = "none") -> str:
+    sink, buf = _make_sink(width=width, lang=lang, mode=mode)
+    prompt = "Проверь почту" if lang == "ru" else "Check mail"
+    answer = (
+        "Нашла 1 срочное письмо от Stripe: инвойс #91 на $48."
+        if lang == "ru"
+        else "Found 1 urgent email from Stripe: invoice #91 for $48."
+    )
+    sink.user_echo(prompt)
+    sink.begin_turn()
+    sink._tools = 2
+    sink.usage(420, 0.10)
+    sink.end_turn(answer)
+    return buf.getvalue()
+
+
+def _render_question_turn(width: int, lang: str, mode: str = "none") -> str:
+    sink, buf = _make_sink(width=width, lang=lang, mode=mode)
+    answer = (
+        "Почтовый сервер не ответил за 10с. Повторить попытку?"
+        if lang == "ru"
+        else "Mail server timed out after 10s. Retry now?"
+    )
+    sink.begin_turn()
+    sink._tools = 1
+    sink.usage(190, 0.05)
+    sink._awaits_reply = True
+    sink.end_turn(answer)
+    return buf.getvalue()
+
+
+def test_speech_golden_snapshots_exact_ru_and_en():
+    assert _assert_grid_geometry(_render_speech_turn(80, "ru"), 80, no_color=True) == _GOLDEN_SPEECH_RU_80
+    assert _assert_grid_geometry(_render_speech_turn(60, "ru"), 60, no_color=True) == _GOLDEN_SPEECH_RU_60
+    assert _assert_grid_geometry(_render_speech_turn(80, "en"), 80, no_color=True) == _GOLDEN_SPEECH_EN_80
+
+
+def test_question_golden_snapshots_exact_ru_and_en():
+    assert _assert_grid_geometry(_render_question_turn(80, "ru"), 80, no_color=True) == _GOLDEN_QUESTION_RU_80
+    assert _assert_grid_geometry(_render_question_turn(60, "ru"), 60, no_color=True) == _GOLDEN_QUESTION_RU_60
+    assert _assert_grid_geometry(_render_question_turn(80, "en"), 80, no_color=True) == _GOLDEN_QUESTION_EN_80
+
+
+@pytest.mark.parametrize("width", [60, 80, 120])
+@pytest.mark.parametrize("lang", ["ru", "en"])
+@pytest.mark.parametrize("mode", ["truecolor", "ansi16", "none"])
+def test_speech_and_question_widths_modes_and_single_language(width: int, lang: str, mode: str):
+    speech_raw = _render_speech_turn(width, lang, mode=mode)
+    question_raw = _render_question_turn(width, lang, mode=mode)
+
+    speech_lines = _assert_grid_geometry(speech_raw, width, no_color=(mode == "none"))
+    question_lines = _assert_grid_geometry(question_raw, width, no_color=(mode == "none"))
+
+    # Distinguishable even in NO_COLOR via 1-col glyph and header/footer labels
+    assert f"  ─ {GLYPHS['brand']} Webbee" in speech_lines[1]
+    assert f"  ─ {GLYPHS['question']} " in question_lines[0]
+    if width <= NARROW_WIDTH:
+        assert "копировать" not in speech_lines[1] and "copy" not in speech_lines[1]
+    else:
+        want_copy = "копировать" if lang == "ru" else "copy"
+        assert want_copy in speech_lines[1]
+        assert want_copy in question_lines[0]
+
+    # Single-language guard
+    combined_plain = _strip_ansi(speech_raw + "\n" + question_raw)
+    if lang == "ru":
+        low = combined_plain.lower()
+        for leak in _EN_LEAKS_IN_RU:
+            assert leak.lower() not in low, f"English chrome leaked into ru screen: {leak!r}"
+    else:
+        assert not _CYRILLIC_RE.search(combined_plain), "Cyrillic leaked into en screen"
+
+    # Distinct visual styling between speech (brand) and question (warning) in color modes
+    if mode != "none":
+        speech_head_raw = next(ln for ln in speech_raw.splitlines() if "Webbee" in _strip_ansi(ln))
+        question_head_raw = next(ln for ln in question_raw.splitlines() if f"  ─ {GLYPHS['question']}" in _strip_ansi(ln))
+        assert speech_head_raw != question_head_raw
+        # Brand violet (#8b5cf6 -> 139;92;246) vs warning orange (#ea580c -> 234;88;12)
+        if mode == "truecolor":
+            assert "139;92;246" in speech_head_raw
+            assert "234;88;12" in question_head_raw
+        else:
+            # ANSI 16: magenta (35) for brand vs yellow (33) for warning
+            assert "35" in speech_head_raw
+            assert "33" in question_head_raw
+
+
+def test_speech_omits_credits_when_zero():
+    sink, buf = _make_sink(width=80, lang="ru", mode="none")
+    sink.begin_turn()
+    sink.usage(150, 0.0)
+    sink.end_turn("Без платных действий.")
+    out = buf.getvalue()
+    assert " cr" not in out
+
+
+@pytest.mark.parametrize("width", [60, 80, 120])
+@pytest.mark.parametrize("lang", ["ru", "en"])
+def test_answer_delta_live_tail_uses_speech_grid_header(width: int, lang: str, monkeypatch):
+    monkeypatch.setenv("WEBBEE_LANG", lang)
+    pane = OutputPane(width=width)
+    sink = RichSink(
+        console=pane.console,
+        live_enabled=False,
+        input_fn=lambda p: "",
+        clock=lambda: 0.0,
+        on_output=pane.notify,
+        lang=lang,
+        time_fn=lambda: "14:46:24",
+    )
+    sink.begin_turn()
+    sink.answer_delta("Смотрю почту...")
+    text = "".join(t for _, t in to_formatted_text(pane._formatted()))
+    lines = _assert_grid_geometry(text, width)
+    expected_badge = "в работе" if lang == "ru" else "working"
+    assert any(f"  ─ {GLYPHS['brand']} Webbee" in ln and expected_badge in ln for ln in lines)
+    assert any("    Смотрю почту..." in ln for ln in lines)
+
+
+def test_speech_and_question_reflow_cleanly_across_60_80_120(monkeypatch):
+    monkeypatch.setenv("WEBBEE_LANG", "ru")
+    pane = OutputPane(width=80)
+    sink = RichSink(
+        console=pane.console,
+        live_enabled=False,
+        input_fn=lambda p: "",
+        clock=lambda: 0.0,
+        on_output=pane.notify,
+        lang="ru",
+        time_fn=lambda: "14:46:24",
+    )
+    sink.begin_turn()
+    sink.usage(300, 0.05)
+    sink._awaits_reply = True
+    sink.end_turn("Продолжать выкладку?")
+
+    for w in (60, 120, 80):
+        pane.reflow(w)
+        plain = "\n".join(_strip_ansi(ln) for ln in pane._all_lines())
+        _assert_grid_geometry(plain, w)
+
+
+def test_welcome_respects_single_language_ru_and_en():
+    acc = Account(signed_in=True, email="v@imperal.io", nickname="val", plan="pro", plan_status="active")
+
+    s_ru, buf_ru = _make_sink(width=80, lang="ru", mode="none")
+    s_ru.welcome(acc, "/proj", "terminal")
+    out_ru = buf_ru.getvalue()
+    assert "Вход:" in out_ru and "тариф pro" in out_ru
+    assert "Signed in as" not in out_ru and "pro plan" not in out_ru
+    assert "🐝" in out_ru  # bee allowed in welcome splash only
+
+    s_en, buf_en = _make_sink(width=80, lang="en", mode="none")
+    s_en.welcome(acc, "/proj", "terminal")
+    out_en = buf_en.getvalue()
+    assert "Signed in as" in out_en and "pro plan" in out_en
+    assert not _CYRILLIC_RE.search(out_en)
+
+
+def test_question_header_copyable_copies_exact_markdown(monkeypatch):
+    import webbee.clipboard as cb
+
+    pane = OutputPane(width=80)
+    sink = RichSink(
+        console=pane.console,
+        live_enabled=False,
+        on_output=pane.notify,
+        lang="ru",
+        time_fn=lambda: "14:46:24",
+    )
+    body = "Выбрать вариант:\n\n1. Первый\n2. Второй"
+    sink.begin_turn()
+    sink._awaits_reply = True
+    sink.end_turn(body)
+
+    got = []
+    monkeypatch.setattr(cb, "copy_to_clipboard", lambda t: got.append(t) or "copied")
+    rows = [_strip_ansi(ln) for ln in pane._all_lines()]
+    head_row = next(i for i, ln in enumerate(rows) if "Нужен твой ответ" in ln)
+    assert pane.toggle_at(head_row)
+    assert got == [body]
+
+
+def test_commit2_render_methods_declare_valid_block_kinds():
+    for method_name in ("welcome", "banner", "end_turn", "user_echo", "answer_delta"):
+        fn = getattr(RichSink, method_name)
+        kinds = getattr(fn, "_block_kinds", ())
+        assert kinds, f"RichSink.{method_name} missing @renders_block(...)"
+        assert set(kinds) <= set(BLOCK_KINDS)

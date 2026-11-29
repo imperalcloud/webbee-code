@@ -240,7 +240,7 @@ def test_a_click_on_an_answers_head_copies_the_answer_as_it_was_written(monkeypa
     got = []
     monkeypatch.setattr(cb, "copy_to_clipboard", lambda t: got.append(t) or "copied")
     before = _rows(pane)
-    assert pane.toggle_at(_at(pane, "🐝 Webbee"))
+    assert pane.toggle_at(_at(pane, "✦ Webbee"))
     assert got == [ANSWER.strip()]                     # the markdown itself: no bullets drawn, no wrap, no padding
     assert _rows(pane) == before and pane.copy_flash == "copied"
 

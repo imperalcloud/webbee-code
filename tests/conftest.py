@@ -120,3 +120,17 @@ def _isolate_index_cache(tmp_path, monkeypatch):
     """2026-11-15: an IntelService built without a cache_dir wrote its index under the developer's real
     ~/.cache/webbee -- 1692 folders there, most of them test folders. Every test's index cache is its own."""
     monkeypatch.setenv("IMPERAL_INTEL_CACHE_DIR", str(tmp_path / "webbee-index-cache"))
+
+
+@pytest.fixture(autouse=True)
+def _isolate_prefs_and_lang(tmp_path, monkeypatch):
+    """Isolate ~/.cache/webbee prefs (lang, kernel-notes) and pin default test locale to en
+    unless a test explicitly overrides WEBBEE_LANG / prefs / account lang."""
+    import webbee.i18n as i18n
+    import webbee.prefs as prefs
+    monkeypatch.setattr(prefs, "_CACHE_DIR", str(tmp_path / "webbee-prefs-cache"))
+    monkeypatch.delenv("WEBBEE_LANG", raising=False)
+    monkeypatch.setenv("LC_ALL", "en_US.UTF-8")
+    i18n.set_account_lang(None)
+    yield
+    i18n.set_account_lang(None)

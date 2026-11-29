@@ -323,17 +323,118 @@ def block_footer(
         color_mode=color_mode,
         env=env,
     )
-    label = Text(summary, style=s_style)
-    trail = Text(trailing, style=t_style) if trailing else None
+    if summary and trailing:
+        label = Text()
+        label.append(summary, style=s_style)
+        label.append(" · ", style=style_for("muted", console=console, color_mode=color_mode, env=env))
+        label.append(trailing, style=t_style)
+    elif trailing:
+        label = Text(trailing, style=t_style)
+    else:
+        label = Text(summary, style=s_style)
     return rule_line(
         label,
         width=width,
         border_role=border_role or default_border,
-        trailing=trail,
+        trailing=None,
         console=console,
         color_mode=color_mode,
         env=env,
     )
+
+
+def format_credits(credits: float | int) -> str:
+    """Format positive credit amount for footers/details; empty string when <= 0."""
+    try:
+        val = float(credits or 0)
+    except (TypeError, ValueError):
+        return ""
+    if val <= 0:
+        return ""
+    if val >= 0.005:
+        return f"{val:.2f}"
+    return f"{val:.4f}".rstrip("0").rstrip(".")
+
+
+def renders_block(*kinds: str):
+    """Mark a renderer method with one or more canonical ``BLOCK_KINDS``."""
+    if not kinds:
+        raise ValueError("renders_block requires at least one block kind")
+    for k in kinds:
+        if k not in BLOCK_KINDS:
+            raise ValueError(f"Unknown block_kind {k!r}; expected one of {BLOCK_KINDS}")
+
+    def _decorator(fn):
+        fn._block_kinds = tuple(kinds)
+        return fn
+
+    return _decorator
+
+
+@dataclass
+class GridHeader:
+    """Reflow-safe 1-line borderless block header (measures width at print time)."""
+
+    block_kind: str
+    title: str
+    glyph_key: str | None = None
+    meta: str = ""
+    action: str = ""
+    action_narrow: str = ""
+    accent_role: str | None = None
+    border_role: str | None = None
+    color_mode: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.block_kind not in BLOCK_KINDS:
+            raise ValueError(f"Unknown block_kind {self.block_kind!r}; expected one of {BLOCK_KINDS}")
+
+    def __rich_console__(self, console: Console, options: ConsoleOptions) -> RenderResult:
+        width = options.max_width
+        action = (self.action_narrow or self.action) if is_narrow(width) else self.action
+        yield block_header(
+            self.block_kind,
+            self.title,
+            width=width,
+            glyph_key=self.glyph_key,
+            meta=self.meta,
+            action=action,
+            accent_role=self.accent_role,
+            border_role=self.border_role,
+            console=console,
+            color_mode=self.color_mode,
+        )
+
+
+@dataclass
+class GridFooter:
+    """Reflow-safe 1-line borderless block footer (measures width at print time)."""
+
+    block_kind: str
+    summary: str
+    summary_narrow: str = ""
+    trailing: str = ""
+    border_role: str | None = None
+    summary_role: str = "muted"
+    color_mode: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.block_kind not in BLOCK_KINDS:
+            raise ValueError(f"Unknown block_kind {self.block_kind!r}; expected one of {BLOCK_KINDS}")
+
+    def __rich_console__(self, console: Console, options: ConsoleOptions) -> RenderResult:
+        width = options.max_width
+        summary = (self.summary_narrow or self.summary) if is_narrow(width) else self.summary
+        yield block_footer(
+            self.block_kind,
+            summary,
+            width=width,
+            trailing=self.trailing,
+            border_role=self.border_role,
+            summary_role=self.summary_role,
+            console=console,
+            color_mode=self.color_mode,
+        )
 
 
 @dataclass

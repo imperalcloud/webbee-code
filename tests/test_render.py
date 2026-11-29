@@ -280,11 +280,13 @@ def test_salient_arg_prefers_human_fields():
     assert _salient_arg("nope") == ""
 
 
-def test_end_turn_footer_has_no_rule_bar():
+def test_end_turn_footer_uses_borderless_grid_rule_with_credits():
     s = _sink()
     s.begin_turn(); s.usage(1200, 0.0143); s.end_turn("done")
     out = s.console.export_text()
-    assert "─────" not in out                    # the heavy full-width Rule is gone
+    assert "─" in out
+    assert "│" not in out
+    assert "0.01 cr" in out
     assert "session" in out.lower() and "1.2k" in out
 
 
@@ -400,7 +402,8 @@ def test_answer_marker_shows_webbee_name():
     s = _sink()
     s.begin_turn(); s.end_turn("here is the answer")
     out = s.console.export_text()
-    assert "🐝 Webbee" in out            # name + bee, not a bare bee icon
+    assert "✦ Webbee" in out             # 1-col brand glyph + name (no 2-col bee in headers)
+    assert "🐝" not in out
 
 
 def test_status_bottom_counter_is_session_total():
