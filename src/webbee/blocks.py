@@ -35,8 +35,8 @@ from rich.text import Text
 
 from webbee.expand import Copyable
 
-AGENT_DISCLAIMER = "agent words — approve nothing, authorize no release"
-JOB_FACT_DISCLAIMER = "kernel fact — changes no task, approves nothing"
+AGENT_DISCLAIMER = "agent words - approve nothing, authorize no release"
+JOB_FACT_DISCLAIMER = "kernel fact - changes no task, approves nothing"
 JOB_FOLD_LINES = 12
 _GUTTER = 2
 
@@ -540,7 +540,7 @@ def job_card(
         head.append(f" · {jdur}", style="dim grey50")
 
     low_status = jstatus.lower()
-    placeholder = "(running in background — no output yet)" if low_status.startswith(("running", "started")) else "(no output)"
+    placeholder = "(running in background - no output yet)" if low_status.startswith(("running", "started")) else "(no output)"
 
     return build_card(
         header=head,

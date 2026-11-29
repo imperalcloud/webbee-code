@@ -1739,7 +1739,7 @@ async def run_repl(cfg, mode: str = "default", *, once: bool = False, sink=None,
             if sent:
                 _say_job(slot, job_id=job["id"], title=job.get("title") or job.get("command") or "",
                          status="cancelling",
-                         body="Sent stop signal — Webbee will be notified once it ends.",
+                         body="Sent stop signal - Webbee will be notified once it ends.",
                          footer=f"log: {job['path']}/log")
             else:
                 _say(slot, f"{job['id']} was not ended: it is not running (see /job {job['n']}).")
