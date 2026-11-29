@@ -524,6 +524,12 @@ class AgentSession:
         # subprocess.run(git status, timeout=10) + os.walk; inline on the dock's
         # asyncio loop it froze the whole UI at every turn start.
         coding_context = await asyncio.to_thread(build_coding_context, self.workspace_root, self._intel)
+        from webbee import __version__
+        coding_context = {
+            **coding_context,
+            "client_version": __version__,
+            "client_capabilities": ["answer_delta", "kernel_notes_field"],
+        }
         if self.model_tier:
             coding_context = {**coding_context, "model_tier": self.model_tier}
         from webbee import prefs
@@ -1026,6 +1032,14 @@ class AgentSession:
                     # does not say): a question waits for the person's reply -- the dock shows it as such
                     self.last_end = str(frame.get("end") or "")
                     setattr(sink, "_awaits_reply", bool(frame.get("awaits_reply")) or self.last_end == "question")
+                    _raw_kn = frame.get("kernel_notes")
+                    setattr(
+                        sink,
+                        "_kernel_notes",
+                        [str(x).strip() for x in _raw_kn if str(x or "").strip()]
+                        if isinstance(_raw_kn, list)
+                        else [],
+                    )
                     # a stop that ends as a question carries the kernel's report of it: the facts under the words
                     _err_blk = getattr(sink, "error_block", None)
                     if _err_blk is not None:
@@ -1114,6 +1128,14 @@ class AgentSession:
                     # with no support for the field (a bare test double)
                     # just never sees the attribute -- harmless getattr.
                     setattr(sink, "_awaits_reply", bool(frame.get("awaits_reply")))
+                    _raw_kn = frame.get("kernel_notes")
+                    setattr(
+                        sink,
+                        "_kernel_notes",
+                        [str(x).strip() for x in _raw_kn if str(x or "").strip()]
+                        if isinstance(_raw_kn, list)
+                        else [],
+                    )
                     _got_final = True
                     _text = frame.get("text", "")
                     return _tag + _text if _text else ""

@@ -61,4 +61,10 @@ def build_transport(retries: int = 1):
 
 def make_client(cfg, timeout: float = 10.0):
     import httpx
-    return httpx.AsyncClient(base_url=cfg.api_url, timeout=timeout, transport=build_transport())
+    from webbee import __version__
+    return httpx.AsyncClient(
+        base_url=cfg.api_url,
+        timeout=timeout,
+        transport=build_transport(),
+        headers={"User-Agent": f"webbee/{__version__}"},
+    )

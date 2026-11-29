@@ -61,8 +61,9 @@ def test_agent_card_parses_kernel_envelope_renders_markdown_and_puts_disclaimer_
     assert isinstance(card, Copyable)
 
     out = _export(card, width=96)
-    # Header has who, compacted session id, and timestamp
-    assert "✉️  [agent] Claude (imperal-mcp)" in out
+    # Header has who, compacted session id, and timestamp (strictly 1-cell ✉, no VS16)
+    assert "✉ Agent · Claude (imperal-mcp)" in out
+    assert "\ufe0f" not in out
     assert "mcp-…1db4fe7c238d" in out
     assert "14:05:10" in out
     assert "⧉ copy" in out
@@ -125,7 +126,7 @@ def test_agent_sent_card_renders_markdown_and_is_copyable(monkeypatch):
     sink.agent_sent("mcp-imp_u_tE-J9c_NxX-1db4fe7c238d", md, ok=True, iid="sent.1", when="14:06:00")
 
     text = "\n".join(_rows(pane))
-    assert "→ mcp-…1db4fe7c238d" in text
+    assert "Agent -> mcp-…1db4fe7c238d" in text
     assert "14:06:00" in text
     assert "42 passed" in text and "**42 passed**" not in text
 
@@ -145,9 +146,9 @@ def test_job_card_start_from_background_adopt_text():
     card = blocks.job_card_from_text(raw)
     assert isinstance(card, Copyable)
     out = _export(card, width=96)
-    assert "⚙ j3" in out
+    assert "⚙ Job · j3" in out
     assert "pytest webbee/tests/ -q" in out
-    assert "▶ started (background)" in out
+    assert "▸ started (background)" in out
     assert "/jobs lists" in out
     assert "│" not in out
 
@@ -164,7 +165,7 @@ def test_job_card_end_short_output_and_duration():
     assert isinstance(card, Copyable)
     assert not isinstance(card, blocks.FoldableCard)
     out = _export(card, width=96)
-    assert "⚙ j7 · full test suite · ✓ done (exit 0) · 2m 14s" in out
+    assert "⚙ Job · j7 · full test suite · ✓ done (exit 0) · 2m 14s" in out
     assert "1660 passed in 102.4s" in out
     assert "log: /tmp/j7/log" in out
 
@@ -190,7 +191,7 @@ def test_job_card_long_output_folds_with_hidden_count_expands_on_click_and_copie
     folded = _rows(pane)
     folded_text = "\n".join(folded)
     # Header: id, title, status, duration, copy hint
-    assert "⚙ j9 · pytest full · ✗ failed (exit 1) · 1m 44s" in folded_text
+    assert "⚙ Job · j9 · pytest full · ✗ failed (exit 1) · 1m 44s" in folded_text
     # Head and tail visible, middle hidden with exact count (30 - 12 = 18 lines hidden)
     assert "test_case_00 PASSED" in folded_text
     assert "test_case_29 PASSED" in folded_text
@@ -200,7 +201,7 @@ def test_job_card_long_output_folds_with_hidden_count_expands_on_click_and_copie
     # Clicking row 0 (header with ⧉ copy) copies the ENTIRE 30-line output WITHOUT expanding
     copied: list[str] = []
     monkeypatch.setattr(cb, "copy_to_clipboard", lambda t: copied.append(t) or "copied")
-    head_row = _at(pane, "⚙ j9")
+    head_row = _at(pane, "⚙ Job · j9")
     assert pane.toggle_at(head_row)
     assert copied == [full_output]
     assert _rows(pane) == folded
@@ -232,7 +233,7 @@ def test_kernel_job_end_fact_over_agent_channel_renders_as_job_card():
     out = s.console.export_text()
 
     assert "[A JOB OF THIS SESSION ENDED" not in out
-    assert "⚙ j4 · unit tests · ✗ failed (exit 2) · 1 min 15 s" in out
+    assert "⚙ Job · j4 · unit tests · ✗ failed (exit 2) · 1 min 15 s" in out
     assert "13 lines hidden" in out
     assert "log: $HOME/.imperal-jobs/s-4/log" in out
     assert blocks.JOB_FACT_DISCLAIMER in out
@@ -400,7 +401,7 @@ def test_unknown_job_text_formats_keep_simple_header_and_verbatim_body():
     c1 = blocks.job_card_from_text(s1)
     out1 = _export(c1, width=80)
     first1 = next(ln for ln in out1.splitlines() if "⚙" in ln)
-    assert "⚙ j3" in first1
+    assert "⚙ Job · j3" in first1
     assert "done in 1m 44s" not in first1
     assert "pytest -q" not in first1
     assert "info" not in first1
@@ -413,7 +414,7 @@ def test_unknown_job_text_formats_keep_simple_header_and_verbatim_body():
     c2 = blocks.job_card_from_text(s2)
     out2 = _export(c2, width=80)
     first2 = next(ln for ln in out2.splitlines() if "⚙" in ln)
-    assert "⚙ j6" in first2
+    assert "⚙ Job · j6" in first2
     assert "· ·" not in first2
     assert "pytest" not in first2
     assert "info" not in first2
@@ -425,7 +426,7 @@ def test_unknown_job_text_formats_keep_simple_header_and_verbatim_body():
     c3 = blocks.job_card_from_text(s3)
     out3 = _export(c3, width=80)
     first3 = next(ln for ln in out3.splitlines() if "⚙" in ln)
-    assert "⚙ job" in first3
+    assert "⚙ Job" in first3
     assert "info" not in first3
     assert s3 in out3
 
@@ -433,24 +434,24 @@ def test_unknown_job_text_formats_keep_simple_header_and_verbatim_body():
     s4 = "j3-foo: custom line"
     c4 = blocks.job_card_from_text(s4)
     first4 = next(ln for ln in _export(c4, width=80).splitlines() if "⚙" in ln)
-    assert "⚙ job" in first4
-    assert "⚙ j3" not in first4
+    assert "⚙ Job" in first4
+    assert "⚙ Job · j3" not in first4
 
 
 def test_known_local_line_of_and_kernel_line_formats_parse_cleanly():
     # webbee/jobs.py::line_of
     local_line = "j2  done (exit 0)  unit tests  `pytest -q`"
     out_local = _export(blocks.job_card_from_text(local_line), width=96)
-    assert "⚙ j2 · unit tests · ✓ done (exit 0)" in out_local
+    assert "⚙ Job · j2 · unit tests · ✓ done (exit 0)" in out_local
 
     # imperal_kernel/core/session_jobs.py::line (running + cancelled)
     k_run = 'j5 "build app" on the person\'s own machine: running for 2 min 14 s -- `npm run build`'
     out_run = _export(blocks.job_card_from_text(k_run), width=96)
-    assert "⚙ j5 · build app · ▶ running · 2 min 14 s" in out_run
+    assert "⚙ Job · j5 · build app · ▸ running · 2 min 14 s" in out_run
 
     k_can = 'j8 "slow test" on host-1: cancelled after 15 s -- `make test`'
     out_can = _export(blocks.job_card_from_text(k_can), width=96)
-    assert "⚙ j8 · slow test · ■ cancelled · 15 s" in out_can
+    assert "⚙ Job · j8 · slow test · ⏸ cancelled · 15 s" in out_can
 
 
 def test_broken_and_empty_job_notices_degrade_cleanly():
@@ -467,7 +468,7 @@ def test_broken_and_empty_job_notices_degrade_cleanly():
     out = s.console.export_text()
     assert "(no output)" in out
     assert "completely unexpected garbage text" in out
-    assert "⚙ j42" in out
+    assert "⚙ Job · j42" in out
     assert "not backgrounded" in out
     assert "kernel unreachable" in out
 

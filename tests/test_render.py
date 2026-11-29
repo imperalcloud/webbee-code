@@ -1111,7 +1111,7 @@ def test_an_agents_message_prints_one_kept_line_once():
     s.agent_message("Claude (imperal-mcp): stop", "agent.m1")
     s.agent_message("Claude (imperal-mcp): stop", "agent.m1")        # a re-sent frame prints once
     out = s.console.export_text()
-    assert out.count("[agent] Claude (imperal-mcp)") == 1
+    assert out.count("✉ Agent · Claude (imperal-mcp)") == 1
     assert out.count("stop") == 1
 
 
@@ -1125,7 +1125,7 @@ def test_an_agents_message_is_shown_whole_under_a_head_that_names_who_and_how_lo
     s.agent_message("Claude (imperal-mcp): Первая строка", "agent.m2", whole=whole, who="Claude (imperal-mcp)")
     out = s.console.export_text()
     assert out.count("ПОСЛЕДНЕЕ СЛОВО") == 1 and "Первая строка с фактом 25754." in out      # whole, once
-    assert "[agent] Claude (imperal-mcp)" in out
+    assert "✉ Agent · Claude (imperal-mcp)" in out
     assert out.count("подробности;") == 40                                                  # nothing dropped
     assert AGENT_DISCLAIMER in out
     assert out.index("ПОСЛЕДНЕЕ СЛОВО") < out.index(AGENT_DISCLAIMER)                       # disclaimer at bottom
@@ -1133,11 +1133,11 @@ def test_an_agents_message_is_shown_whole_under_a_head_that_names_who_and_how_lo
 
 def test_the_mark_of_an_agents_message_keeps_a_clear_gap_after_the_envelope():
     from webbee import render
-    assert render.AGENT_MARK.startswith("\u2709\ufe0f  ") and render.AGENT_MARK.endswith("[agent] ")
+    assert render.AGENT_MARK.startswith("\u2709 ") and "\ufe0f" not in render.AGENT_MARK
     s = _sink()
     s.agent_message("Webbee: hi", "agent.m3")
     out = s.console.export_text()
-    assert "\u2709\ufe0f  [agent] Webbee" in out and "hi" in out
+    assert "\u2709 Agent · Webbee" in out and "\ufe0f" not in out and "hi" in out
 
 
 def test_a_shell_read_and_a_kernel_read_are_named_for_what_they_read():
@@ -1251,7 +1251,7 @@ def test_the_terminal_shows_what_its_own_agent_sent_whole_and_says_when_it_was_n
     s.agent_sent("mcp-imp_u_x-129a", whole, ok=True, note="delivered", iid="agent.sent.m1")
     s.agent_sent("mcp-imp_u_x-129a", whole, ok=True, note="delivered", iid="agent.sent.m1")   # a re-sent frame
     out = s.console.export_text()
-    assert out.count("[agent] → mcp-imp_u_x-129a") == 1
+    assert out.count("✉ Agent -> mcp-imp_u_x-129a") == 1
     assert "Первая строка" in out and "вторая строка с цифрой 2322" in out and "NOT SENT" not in out
     assert "delivered" not in out                                    # a sent message needs no refusal footer
     s.agent_sent("mcp-imp_u_x-129a", "all tests passed", ok=False,
@@ -1261,7 +1261,7 @@ def test_the_terminal_shows_what_its_own_agent_sent_whole_and_says_when_it_was_n
     assert "all tests passed" in out
     s.agent_sent("", "x\x1b[31m", ok=True)
     out = s.console.export_text()
-    assert "[agent] → another session" in out and "\x1b[31m" not in out
+    assert "✉ Agent -> another session" in out and "\x1b[31m" not in out
 
 
 def test_a_call_says_what_it_is_about_and_a_page_of_an_output_says_which_part():

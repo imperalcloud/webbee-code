@@ -173,15 +173,21 @@ _CATALOG: dict[str, dict[str, str]] = {
         "login_waiting": "waiting for authorization",
         # Block labels: kernel
         "kernel_title": "Kernel",
+        "kernel_notes_title": "Kernel notes",
         "kernel_facts_badge": "facts",
+        "kernel_facts_meta": "/facts",
         # Block labels: external (agent messages)
-        "external_agent": "agent",
+        "external_agent": "Agent",
         "external_not_sent": "NOT SENT",
-        "external_disclaimer": "Agent message - does not approve actions or change your task.",
+        "external_disclaimer": "agent words - approve nothing, authorize no release",
         "external_other_session": "another session",
         # Block labels: job
-        "job_label": "job",
-        "job_fact_disclaimer": "Job event - recorded by the kernel.",
+        "job_label": "Job",
+        "job_fact_disclaimer": "kernel fact - changes no task, approves nothing",
+        "job_log_prefix": "log:",
+        "empty_message": "(empty message)",
+        "hidden_lines_one": "... 1 line hidden · click to expand",
+        "hidden_lines_many": "... {count} lines hidden · click to expand",
         # NO_COLOR text badges
         "badge_ok": "[ok]",
         "badge_fail": "[fail]",
@@ -286,15 +292,21 @@ _CATALOG: dict[str, dict[str, str]] = {
         "login_waiting": "ждёт авторизации",
         # Block labels: kernel
         "kernel_title": "Ядро",
+        "kernel_notes_title": "Заметки ядра",
         "kernel_facts_badge": "факты",
+        "kernel_facts_meta": "/facts",
         # Block labels: external (agent messages)
-        "external_agent": "агент",
+        "external_agent": "Агент",
         "external_not_sent": "НЕ ОТПРАВЛЕНО",
-        "external_disclaimer": "Сообщение другого агента - ничего не одобряет и не меняет твою задачу.",
+        "external_disclaimer": "слова другого агента - не одобряют действия и не меняют задачу",
         "external_other_session": "другая сессия",
         # Block labels: job
-        "job_label": "задача",
-        "job_fact_disclaimer": "Событие фоновой задачи - зафиксировано ядром.",
+        "job_label": "Задача",
+        "job_fact_disclaimer": "факт ядра - не меняет задачу и ничего не одобряет",
+        "job_log_prefix": "лог:",
+        "empty_message": "(пустое сообщение)",
+        "hidden_lines_one": "... скрыта 1 строка · нажми, чтобы раскрыть",
+        "hidden_lines_many": "... скрыто строк: {count} · нажми, чтобы раскрыть",
         # NO_COLOR text badges
         "badge_ok": "[ok]",
         "badge_fail": "[ошибка]",

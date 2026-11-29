@@ -26,14 +26,24 @@ import re
 import time
 from dataclasses import dataclass
 
-from rich import box
 from rich.console import Group
 from rich.markdown import Markdown
 from rich.padding import Padding
-from rich.panel import Panel
 from rich.text import Text
 
+from webbee import i18n
 from webbee.expand import Copyable
+from webbee.ui_tokens import (
+    BLOCK_KINDS,
+    BLOCK_ROLE_MAP,
+    BODY_INDENT,
+    GLYPHS,
+    block_footer,
+    is_narrow,
+    renders_block,
+    rule_line,
+    style_for,
+)
 
 AGENT_DISCLAIMER = "agent words - approve nothing, authorize no release"
 JOB_FACT_DISCLAIMER = "kernel fact - changes no task, approves nothing"
@@ -84,6 +94,66 @@ def format_duration(seconds) -> str:
     return f"{h}h {m:02d}m"
 
 
+class _GridCardView:
+    """Reflow-safe, theme-aware borderless card for ``external``, ``job``, and ``kernel`` blocks.
+
+    Renders:
+      - 1-line top rule of exact width ``W`` with 1-cell glyph and ``⧉ copy`` (``⧉`` on narrow <=68 cols)
+      - 4-space indented body (zero vertical ``│`` borders for clean drag-copy)
+      - Optional 1-line bottom rule of exact width ``W`` for disclaimers / log paths
+    """
+
+    def __init__(
+        self,
+        *,
+        block_kind: str,
+        header_fn,
+        content_fn,
+        footer: str = "",
+        footer_role: str = "muted",
+        border_role: str | None = None,
+        lang: str | None = None,
+    ) -> None:
+        if block_kind not in BLOCK_KINDS:
+            raise ValueError(f"Unknown block_kind {block_kind!r}; expected one of {BLOCK_KINDS}")
+        self.block_kind = block_kind
+        self._header_fn = header_fn
+        self._content_fn = content_fn
+        self._footer = footer
+        self._footer_role = footer_role
+        self._border_role = border_role
+        self._lang = lang
+
+    def __rich_console__(self, console, options):
+        width = options.max_width
+        active = i18n.resolve_lang(explicit=self._lang)
+        _, default_border = BLOCK_ROLE_MAP[self.block_kind]
+        b_role = self._border_role or default_border
+        muted_s = style_for("muted", console=console)
+
+        copy_str = GLYPHS["copy"] if is_narrow(width) else f"{GLYPHS['copy']} {i18n.t('copy', lang=active)}"
+        head_label = self._header_fn(console)
+        yield rule_line(
+            head_label,
+            width=width,
+            border_role=b_role,
+            trailing=Text(copy_str, style=muted_s),
+            console=console,
+        )
+        content = self._content_fn(console)
+        if content is not None:
+            yield Padding(content, (0, 0, 0, BODY_INDENT))
+        if self._footer:
+            yield block_footer(
+                self.block_kind,
+                self._footer,
+                width=width,
+                border_role=b_role,
+                summary_role=self._footer_role,
+                console=console,
+            )
+
+
 class FoldableCard(Copyable):
     """A ``Copyable`` card whose long body folds/expands on click in OutputPane.
 
@@ -92,10 +162,11 @@ class FoldableCard(Copyable):
     in place via ``OutputPane.toggle_at``.
     """
 
-    def __init__(self, render_fn, copy_payload: str) -> None:
+    def __init__(self, render_fn, copy_payload: str, *, block_kind: str = "job") -> None:
         self.shown = None
         self._render_fn = render_fn
         self._raw_copy = str(copy_payload or "")
+        self.block_kind = block_kind
         self.open = False
 
     def toggle(self) -> bool:
@@ -109,54 +180,81 @@ class FoldableCard(Copyable):
         yield self._render_fn(self.open)
 
 
+@renders_block("external", "job", "kernel")
+@renders_block("external", "job", "kernel")
 def build_card(
     *,
-    header: Text,
+    header,
     body: str,
     copy_payload: str = "",
     markdown: bool = False,
     footer: str = "",
-    footer_style: str = "dim grey50",
-    border_style: str = "dim",
+    footer_style: str = "",
+    border_style: str = "",
+    block_kind: str = "external",
+    border_role: str | None = None,
+    footer_role: str = "muted",
     fold_after: int = 0,
-    empty_placeholder: str = "(empty message)",
+    empty_placeholder: str = "",
+    lang: str | None = None,
 ) -> Copyable:
-    """Build ONE unified transcript card (shared by agent messages & jobs).
+    """Build ONE unified borderless transcript card (shared by external, job, and kernel blocks).
 
     Returns a ``Copyable`` (or ``FoldableCard(Copyable)`` when folded) ready
     for ``console.print(...)``.
     """
+    if block_kind not in BLOCK_KINDS:
+        raise ValueError(f"Unknown block_kind {block_kind!r}; expected one of {BLOCK_KINDS}")
+    active = i18n.resolve_lang(explicit=lang)
     raw_body = _clean(body).replace("\r\n", "\n").replace("\r", "\n")
+    header_fn = header if callable(header) else (lambda _con, _h=header: _h.copy())
     clean_copy = _clean(copy_payload if copy_payload else raw_body).strip()
     if not clean_copy:
-        clean_copy = header.plain.strip()
+        try:
+            clean_copy = header_fn(None).plain.strip()
+        except Exception:
+            clean_copy = ""
     clean_footer = _clean(footer).strip()
+    placeholder = empty_placeholder or i18n.t("empty_message", lang=active)
 
-    title = header.copy()
-    title.append("  ⧉ copy", style="dim grey50")
-    subtitle = Text(clean_footer, style=footer_style) if clean_footer else None
+    # Legacy border_style/footer_style kwargs degrade cleanly to semantic roles if passed by external callers.
+    eff_border = border_role
+    if eff_border is None and border_style:
+        low_b = border_style.lower()
+        if "red" in low_b:
+            eff_border = "danger_border"
+        elif "yellow" in low_b:
+            eff_border = "warning_border"
+        elif "cyan" in low_b:
+            eff_border = "accent_border"
+    eff_footer_role = footer_role
+    if footer_role == "muted" and footer_style and "red" in footer_style.lower():
+        eff_footer_role = "danger"
 
-    def _make_panel(content):
-        return _pad(
-            Panel(
-                content,
-                box=box.HORIZONTALS,
-                border_style=border_style,
-                title=title,
-                title_align="left",
-                subtitle=subtitle,
-                subtitle_align="left",
-                padding=(0, 1),
-                expand=True,
-            )
+    def _make_view(content_fn):
+        return _GridCardView(
+            block_kind=block_kind,
+            header_fn=header_fn,
+            content_fn=content_fn,
+            footer=clean_footer,
+            footer_role=eff_footer_role,
+            border_role=eff_border,
+            lang=active,
         )
 
     stripped = raw_body.strip()
     if not stripped:
-        return Copyable(_make_panel(Text(empty_placeholder, style="dim italic")), clean_copy)
+        card = Copyable(
+            _make_view(lambda con: Text(placeholder, style=style_for("muted", console=con))),
+            clean_copy,
+        )
+        card.block_kind = block_kind
+        return card
 
     if markdown:
-        return Copyable(_make_panel(Markdown(stripped)), clean_copy)
+        card = Copyable(_make_view(lambda _con: Markdown(stripped)), clean_copy)
+        card.block_kind = block_kind
+        return card
 
     lines = raw_body.replace("\t", "    ").rstrip("\n").splitlines()
     if fold_after > 0 and len(lines) > fold_after:
@@ -167,25 +265,39 @@ def build_card(
             head_text = "\n".join(lines[:head_n])
             tail_text = "\n".join(lines[-tail_n:])
             full_text = "\n".join(lines)
+            hidden_key = "hidden_lines_one" if hidden == 1 else "hidden_lines_many"
 
             def _render(is_open: bool):
                 if is_open:
-                    content = Group(
-                        Text(full_text),
-                        Text(f"▾ all {len(lines)} lines shown · click to collapse", style="dim italic"),
-                    )
-                else:
-                    content = Group(
-                        Text(head_text),
-                        Text(f"▸ … {hidden} line{'' if hidden == 1 else 's'} hidden · click to expand",
-                             style="dim italic"),
-                        Text(tail_text),
-                    )
-                return _make_panel(content)
+                    def _open_content(con):
+                        text_s = style_for("text", console=con)
+                        muted_s = style_for("muted", console=con)
+                        hint = f"{GLYPHS['expanded']} {i18n.t('show_all_lines', lang=active, count=len(lines))}"
+                        return Group(Text(full_text, style=text_s), Text(hint, style=muted_s))
 
-            return FoldableCard(_render, clean_copy)
+                    return _make_view(_open_content)
 
-    return Copyable(_make_panel(Text("\n".join(lines))), clean_copy)
+                def _closed_content(con):
+                    text_s = style_for("text", console=con)
+                    muted_s = style_for("muted", console=con)
+                    hint = f"{GLYPHS['collapsed']} {i18n.t(hidden_key, lang=active, count=hidden)}"
+                    return Group(
+                        Text(head_text, style=text_s),
+                        Text(hint, style=muted_s),
+                        Text(tail_text, style=text_s),
+                    )
+
+                return _make_view(_closed_content)
+
+            return FoldableCard(_render, clean_copy, block_kind=block_kind)
+
+    plain_block = "\n".join(lines)
+    card = Copyable(
+        _make_view(lambda con: Text(plain_block, style=style_for("text", console=con))),
+        clean_copy,
+    )
+    card.block_kind = block_kind
+    return card
 
 
 # ---- Mechanical envelope parsers (kernel wire formats -> structured fields) -----
@@ -471,21 +583,42 @@ def parse_job_notice(raw_text: str) -> ParsedJobNotice:
 
 
 def _job_visuals(status: str) -> tuple[str, str, str]:
-    """Return (glyph, header_style, border_style) for a job status."""
+    """Return ``(glyph, status_role, border_role)`` using strictly 1-cell ``GLYPHS`` and dual-contrast roles."""
     low = _clean(status).lower()
     if low.startswith("done"):
-        return "✓", "bold green", "green dim"
+        return GLYPHS["ok"], "success", "info"
     if low.startswith(("failed", "lost", "not backgrounded")):
-        return "✗", "bold red", "red dim"
+        return GLYPHS["fail"], "danger", "danger_border"
     if low.startswith(("running", "started")):
-        return "▶", "bold cyan", "cyan dim"
+        return GLYPHS["collapsed"], "info_bold", "info"
     if low.startswith("cancelled"):
-        return "■", "bold yellow", "yellow dim"
-    return "⚙", "bold yellow", "dim"
+        return GLYPHS["pause"], "warning", "warning_border"
+    return GLYPHS["job"], "info_bold", "info"
 
 
-# ---- High-level card constructors (both delegate to build_card) -----------------
+def _localize_job_footer(footer: str, lang: str) -> str:
+    """Localize mechanical footer segments (log prefix, kernel disclaimer) into the active screen language."""
+    clean = _clean(footer).strip()
+    if not clean:
+        return ""
+    if lang == "en":
+        return clean
+    parts = [p.strip() for p in clean.split(" · ") if p.strip()]
+    out = []
+    log_pref = i18n.t("job_log_prefix", lang=lang)
+    for part in parts:
+        if part == JOB_FACT_DISCLAIMER:
+            out.append(i18n.t("job_fact_disclaimer", lang=lang))
+        elif part.startswith("log: "):
+            out.append(f"{log_pref} {part[5:].strip()}")
+        else:
+            out.append(part)
+    return " · ".join(out)
 
+
+# ---- High-level card constructors (all delegate to borderless build_card) -----
+
+@renders_block("external")
 def agent_card(
     text: str,
     *,
@@ -493,29 +626,41 @@ def agent_card(
     who: str = "",
     session: str = "",
     when: str = "",
-    agent_mark: str = "✉️  [agent] ",
+    agent_mark: str = "",
+    lang: str | None = None,
 ) -> Copyable:
-    """Build a unified card for an incoming message from another agent session."""
+    """Build a unified ``external`` block for an incoming message from another agent session."""
+    active = i18n.resolve_lang(explicit=lang)
     msg = parse_agent_message(text, whole=whole, who=who, session=session, when=when)
     who_shown = msg.who if len(msg.who) <= 28 else msg.who[:27].rstrip() + "…"
-    head = Text()
-    head.append(agent_mark, style="bold yellow")
-    head.append(who_shown, style="bold yellow")
-    if msg.session:
-        head.append(f" · {short_session(msg.session)}", style="dim cyan")
-    head.append(f" · {msg.when}", style="dim grey50")
+    agent_lbl = i18n.t("external_agent", lang=active)
+    short_sid = short_session(msg.session) if msg.session else ""
+
+    def _head(console):
+        acc_s = style_for("accent", console=console)
+        muted_s = style_for("muted", console=console)
+        head = Text()
+        head.append(f"{GLYPHS['external']} {agent_lbl}", style=acc_s)
+        head.append(f" · {who_shown}", style=acc_s)
+        if short_sid:
+            head.append(f" · {short_sid}", style=muted_s)
+        head.append(f" · {msg.when}", style=muted_s)
+        return head
+
     return build_card(
-        header=head,
+        header=_head,
         body=msg.body,
         copy_payload=msg.body,
         markdown=True,
-        footer=msg.disclaimer,
-        footer_style="dim grey50",
-        border_style="yellow dim",
-        empty_placeholder="(empty agent message)",
+        footer=i18n.t("external_disclaimer", lang=active),
+        block_kind="external",
+        border_role="accent_border",
+        empty_placeholder=i18n.t("empty_agent_message", lang=active),
+        lang=active,
     )
 
 
+@renders_block("external")
 def agent_sent_card(
     to: str,
     whole: str,
@@ -523,32 +668,44 @@ def agent_sent_card(
     ok: bool = True,
     note: str = "",
     when: str = "",
-    agent_mark: str = "✉️  [agent] ",
+    agent_mark: str = "",
+    lang: str | None = None,
 ) -> Copyable:
-    """Build a unified card for an outgoing message sent by this agent session."""
-    target = short_session(to) or "another session"
+    """Build a unified ``external`` block for an outgoing message sent by this agent session."""
+    active = i18n.resolve_lang(explicit=lang)
+    target = short_session(to) or i18n.t("external_other_session", lang=active)
     ts = _clean(when).strip() or time.strftime("%H:%M:%S")
     body = _clean(whole).strip()
-    head = Text()
-    head_style = "bold cyan" if ok else "bold red"
-    head.append(agent_mark, style=head_style)
-    head.append(f"→ {target}", style=head_style)
-    if not ok:
-        head.append(" · NOT SENT", style="bold red")
-    head.append(f" · {ts}", style="dim grey50")
+    agent_lbl = i18n.t("external_agent", lang=active)
+    not_sent_lbl = i18n.t("external_not_sent", lang=active)
+
+    def _head(console):
+        head_s = style_for("accent" if ok else "danger", console=console)
+        muted_s = style_for("muted", console=console)
+        danger_s = style_for("danger", console=console)
+        head = Text()
+        head.append(f"{GLYPHS['external']} {agent_lbl} -> {target}", style=head_s)
+        if not ok:
+            head.append(f" · {not_sent_lbl}", style=danger_s)
+        head.append(f" · {ts}", style=muted_s)
+        return head
+
     footer = _clean(note).strip() if not ok and _clean(note).strip() else ""
     return build_card(
-        header=head,
+        header=_head,
         body=body,
         copy_payload=body,
         markdown=True,
         footer=footer,
-        footer_style="red" if not ok else "dim grey50",
-        border_style="cyan dim" if ok else "red dim",
-        empty_placeholder="(empty agent message)",
+        block_kind="external",
+        border_role="accent_border" if ok else "danger_border",
+        footer_role="danger" if not ok else "muted",
+        empty_placeholder=i18n.t("empty_agent_message", lang=active),
+        lang=active,
     )
 
 
+@renders_block("job")
 def job_card(
     *,
     job_id: str = "job",
@@ -559,42 +716,66 @@ def job_card(
     footer: str = "",
     raw_copy: str = "",
     fold_after: int = JOB_FOLD_LINES,
+    lang: str | None = None,
 ) -> Copyable:
-    """Build a unified card for a background job notice (start, end, output)."""
-    glyph, head_style, border_style = _job_visuals(status)
+    """Build a unified ``job`` block for a background job notice (start, end, output)."""
+    active = i18n.resolve_lang(explicit=lang)
+    glyph, status_role, border_role = _job_visuals(status)
     jid = _clean(job_id).strip() or "job"
     jtitle = _clean(title).strip()
     if len(jtitle) > 36:
         jtitle = jtitle[:35].rstrip() + "…"
     jstatus = _clean(status).strip()
     jdur = _clean(duration).strip()
+    job_lbl = i18n.t("job_label", lang=active)
 
-    head = Text()
-    head.append(f"⚙ {jid}", style=head_style)
-    if jtitle:
-        head.append(f" · {jtitle}", style="bold white")
-    if jstatus:
-        head.append(f" · {glyph} {jstatus}", style=head_style)
-    if jdur:
-        head.append(f" · {jdur}", style="dim grey50")
+    def _head(console):
+        info_s = style_for("info_bold", console=console)
+        st_s = style_for(status_role, console=console)
+        text_s = style_for("text", console=console)
+        muted_s = style_for("muted", console=console)
+        head = Text()
+        if jid.lower() == "job":
+            head.append(f"{GLYPHS['job']} {job_lbl}", style=info_s)
+        else:
+            head.append(f"{GLYPHS['job']} {job_lbl} · {jid}", style=info_s)
+        if jtitle:
+            head.append(f" · {jtitle}", style=text_s)
+        if jstatus:
+            head.append(f" · {glyph} {jstatus}", style=st_s)
+        if jdur:
+            head.append(f" · {jdur}", style=muted_s)
+        return head
 
     low_status = jstatus.lower()
-    placeholder = "(running in background - no output yet)" if low_status.startswith(("running", "started")) else "(no output)"
+    placeholder = (
+        i18n.t("running_no_output", lang=active)
+        if low_status.startswith(("running", "started"))
+        else i18n.t("no_output", lang=active)
+    )
+    loc_footer = _localize_job_footer(footer, active)
 
     return build_card(
-        header=head,
+        header=_head,
         body=body,
         copy_payload=raw_copy or body,
         markdown=False,
-        footer=footer,
-        footer_style="dim grey50",
-        border_style=border_style,
+        footer=loc_footer,
+        block_kind="job",
+        border_role=border_role,
         fold_after=fold_after,
         empty_placeholder=placeholder,
+        lang=active,
     )
 
 
-def job_card_from_text(raw_text: str, *, fold_after: int = JOB_FOLD_LINES) -> Copyable:
+@renders_block("job")
+def job_card_from_text(
+    raw_text: str,
+    *,
+    fold_after: int = JOB_FOLD_LINES,
+    lang: str | None = None,
+) -> Copyable:
     """Parse raw job notice text and render it through the unified ``job_card``."""
     parsed = parse_job_notice(raw_text)
     return job_card(
@@ -606,4 +787,41 @@ def job_card_from_text(raw_text: str, *, fold_after: int = JOB_FOLD_LINES) -> Co
         footer=parsed.footer,
         raw_copy=parsed.raw_copy,
         fold_after=fold_after,
+        lang=lang,
+    )
+
+
+@renders_block("kernel")
+def kernel_card(
+    notes: list[str],
+    *,
+    lang: str | None = None,
+    meta: str = "",
+) -> Copyable:
+    """Build a unified ``kernel`` block for ``final.kernel_notes`` (``/facts`` or unverified claims)."""
+    active = i18n.resolve_lang(explicit=lang)
+    clean_lines = [_clean(line).strip() for line in (notes or []) if _clean(line).strip()]
+    title = i18n.t("kernel_notes_title", lang=active)
+    meta_txt = _clean(meta).strip() or i18n.t("kernel_facts_meta", lang=active)
+
+    def _head(console):
+        info_s = style_for("info", console=console)
+        muted_s = style_for("muted", console=console)
+        head = Text()
+        head.append(f"{GLYPHS['kernel']} {title}", style=info_s)
+        if meta_txt:
+            head.append(f" · {meta_txt}", style=muted_s)
+        return head
+
+    body_text = "\n".join(clean_lines)
+    return build_card(
+        header=_head,
+        body=body_text,
+        copy_payload=body_text,
+        markdown=False,
+        footer="",
+        block_kind="kernel",
+        border_role="border_subtle",
+        empty_placeholder=i18n.t("empty_message", lang=active),
+        lang=active,
     )

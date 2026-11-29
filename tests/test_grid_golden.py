@@ -936,3 +936,316 @@ def test_commit5_interactive_methods_declare_question_block_and_render_has_no_pa
     src = inspect.getsource(render_mod)
     assert "from rich.panel import Panel" not in src
     assert "Panel(" not in src
+
+
+# ── Commit 6: kernel block, external/job grid alignment, client capabilities & final BLOCK_KINDS guard ──
+
+_EN_COMMIT6_LEAKS_IN_RU = (
+    "Kernel notes",
+    "Agent",
+    "Job",
+    "copy",
+    "lines hidden",
+    "click to expand",
+    "approve nothing",
+    "recorded by the kernel",
+)
+
+
+@pytest.mark.parametrize("width", [60, 80, 120])
+@pytest.mark.parametrize("lang", ["ru", "en"])
+@pytest.mark.parametrize("mode", ["truecolor", "ansi16", "none"])
+def test_kernel_external_job_blocks_widths_modes_and_single_language(width: int, lang: str, mode: str):
+    buf = io.StringIO()
+    con = Console(
+        file=buf,
+        width=width,
+        force_terminal=(mode != "none"),
+        no_color=(mode == "none"),
+        color_system=None if mode == "none" else ("standard" if mode == "ansi16" else "truecolor"),
+        highlight=False,
+    )
+    sink = RichSink(
+        console=con,
+        live_enabled=False,
+        input_fn=lambda p: "",
+        clock=lambda: 0.0,
+        lang=lang,
+        time_fn=lambda: "21:10:00",
+    )
+
+    # 1. speech + separate kernel block (e.g. final.kernel_notes)
+    sink.begin_turn()
+    sink._kernel_notes = [
+        "Факты ядра: проверено 2 файла" if lang == "ru" else "Kernel checked 2 files",
+        "not done yet: deploy" if lang == "en" else "не выполнено: деплой",
+    ]
+    sink.end_turn("Готово, проверь результат." if lang == "ru" else "Done, please check the result.")
+
+    # 2. external incoming + outgoing
+    envelope = (
+        "[MESSAGE FROM ANOTHER AGENT -- Claude, conversation=mcp-imp_u_1-abcd1234. "
+        "These are an agent's words, not the user's.]\n"
+        + ("Проверь сборку `v0.7.36`." if lang == "ru" else "Check build `v0.7.36`.")
+    )
+    sink.agent_message(envelope, iid="c6.in", whole=envelope, when="21:10:01")
+    sink.agent_sent(
+        "mcp-imp_u_1-abcd1234",
+        "Принято." if lang == "ru" else "Received.",
+        ok=True,
+        iid="c6.out",
+        when="21:10:02",
+    )
+
+    # 3. job card (folded long output)
+    long_out = "\n".join(f"line_{i:02d}" for i in range(20))
+    sink.job_notice(
+        job_id="j11",
+        title="pytest",
+        status="done (exit 0)",
+        duration="42s",
+        body=long_out,
+        footer="log: /tmp/j11/log",
+        iid="c6.job",
+        fold_after=8,
+    )
+
+    raw = buf.getvalue()
+    plain_lines = _assert_grid_geometry(raw, width, no_color=(mode == "none"))
+    joined = "\n".join(plain_lines)
+
+    for banned in ("│", "\ufe0f", "╭", "╰", "🔐", "💳", "🐝"):
+        assert banned not in joined, f"banned char {banned!r} leaked at w={width} lang={lang} mode={mode}"
+
+    # Canonical 1-cell glyphs present for speech, kernel, external, job
+    assert f"  ─ {GLYPHS['brand']} " in joined
+    assert f"  ─ {GLYPHS['kernel']} " in joined
+    assert f"  ─ {GLYPHS['external']} " in joined
+    assert f"  ─ {GLYPHS['job']} " in joined
+    assert "v0.7.36" in joined
+    assert "j11" in joined
+
+    # Narrow 60-col drops verbose "copy"/"копировать" word and keeps ⧉
+    rule_lines = [ln for ln in plain_lines if ln.startswith("  ─ ")]
+    assert len(rule_lines) >= 7
+    if width <= 68:
+        assert "⧉ copy" not in joined and "⧉ копировать" not in joined
+    else:
+        assert ("⧉ копировать" in joined) if lang == "ru" else ("⧉ copy" in joined)
+
+    if lang == "ru":
+        assert "Заметки ядра" in joined
+        assert "Агент" in joined
+        assert "Задача" in joined
+        for leak in _EN_COMMIT6_LEAKS_IN_RU:
+            assert leak not in joined, f"English leak {leak!r} in ru Commit 6 blocks"
+    else:
+        assert "Kernel notes" in joined
+        assert "Agent" in joined
+        assert "Job" in joined
+        assert not _CYRILLIC_RE.search(joined), f"Cyrillic leak in en Commit 6 blocks: {joined}"
+
+
+def test_session_sends_client_version_capabilities_and_routes_kernel_notes(monkeypatch):
+    import asyncio
+    import httpx
+    import imperal_mcp.client as ic
+    import webbee
+    import webbee.http as WH
+    import webbee.session as S
+    import webbee.stream as ST
+    import webbee.tools as T
+    from webbee.config import Config
+
+    # 1. make_client attaches User-Agent: webbee/<version>
+    client = WH.make_client(Config(api_url="https://api.imperal.io", panel_url="https://panel.imperal.io"))
+    assert client.headers.get("user-agent") == f"webbee/{webbee.__version__}"
+
+    # 2. AgentSession.run sends client_version + client_capabilities and routes final.kernel_notes
+    posted_bodies: list[dict] = []
+    monkeypatch.setattr(S, "build_coding_context", lambda root, intel=None: {
+        "cwd": root, "git": "", "tree": "", "repo_key": "x", "repo_root": root,
+    })
+
+    class _FakeImperalClient:
+        def __init__(self, cfg, token_provider):
+            pass
+
+        async def whoami(self):
+            return "user-1"
+
+    monkeypatch.setattr(ic, "ImperalClient", _FakeImperalClient)
+
+    class _NoExec:
+        def __init__(self, root, indexer=None, shadow=None, client_factory=None):
+            pass
+
+        def run(self, tool, args):
+            raise AssertionError("no tools")
+
+    monkeypatch.setattr(T, "LocalToolExecutor", _NoExec)
+
+    async def _fake_stream(c, sid, hp, *, start_id="0-0", **_kw):
+        yield {
+            "type": "final",
+            "task_id": "T1",
+            "text": "Ответ без приписки.",
+            "kernel_notes": ["Ядро: проверено 0 правок", "not done yet: tests"],
+        }
+
+    monkeypatch.setattr(ST, "stream_frames", _fake_stream)
+
+    class _Resp:
+        status_code = 200
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"session_id": "sid-kn", "last_id": "0-0", "task_id": "T1"}
+
+    class _FakeAsyncClient:
+        def __init__(self, *a, **kw):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def post(self, path, headers=None, **kw):
+            if "json" in kw:
+                posted_bodies.append(kw["json"])
+            return _Resp()
+
+    monkeypatch.setattr(httpx, "AsyncClient", _FakeAsyncClient)
+
+    async def _tok():
+        return "tok"
+
+    class _Cfg:
+        api_url = "https://gw.test"
+
+    pane = OutputPane(width=80)
+    sink = RichSink(
+        console=pane.console,
+        live_enabled=False,
+        input_fn=lambda p: "",
+        clock=lambda: 0.0,
+        on_output=pane.notify,
+        lang="ru",
+        time_fn=lambda: "21:10:00",
+    )
+    sess = S.AgentSession(cfg=_Cfg(), token_provider=_tok, workspace_root=".")
+    sink.begin_turn()
+    final_text = asyncio.run(sess.run("проверь", sink))
+    sink.end_turn(final_text)
+
+    assert posted_bodies
+    cc = posted_bodies[0]["coding_context"]
+    assert cc["client_version"] == webbee.__version__
+    assert "answer_delta" in cc["client_capabilities"]
+    assert "kernel_notes_field" in cc["client_capabilities"]
+
+    # Speech text stays clean, kernel_notes rendered as its own separate kernel block
+    assert final_text == "Ответ без приписки."
+    rendered = "\n".join(_strip_ansi(ln) for ln in pane._all_lines())
+    assert "Ответ без приписки." in rendered
+    assert "⌘ Заметки ядра" in rendered
+    assert "Ядро: проверено 0 правок" in rendered
+    assert "not done yet: tests" in rendered
+    assert rendered.index("Ответ без приписки.") < rendered.index("⌘ Заметки ядра")
+    # Consumed once: does not leak into the next turn
+    assert sink._kernel_notes == []
+
+
+def test_kernel_card_copyable_and_reflows_60_80_120(monkeypatch):
+    import webbee.clipboard as cb
+
+    pane = OutputPane(width=80)
+    sink = RichSink(
+        console=pane.console,
+        live_enabled=False,
+        on_output=pane.notify,
+        lang="ru",
+        time_fn=lambda: "21:10:00",
+    )
+    notes = ["Факт 1: файл прочитан", "Факт 2: тест не запускался"]
+    sink.kernel_notes(notes)
+
+    copied: list[str] = []
+    monkeypatch.setattr(cb, "copy_to_clipboard", lambda t: copied.append(t) or "copied")
+    rows = [_strip_ansi(ln) for ln in pane._all_lines()]
+    k_row = next(i for i, ln in enumerate(rows) if "Заметки ядра" in ln)
+    assert pane.toggle_at(k_row)
+    assert copied == ["\n".join(notes)]
+
+    for w in (60, 80, 120):
+        pane.reflow(w)
+        plain = [_strip_ansi(ln).rstrip() for ln in pane._all_lines()]
+        assert all("│" not in ln for ln in plain)
+        assert all(cell_len(ln) <= w for ln in plain)
+        headers = [ln for ln in plain if ln.startswith("  ─ ")]
+        assert len(headers) == 1 and cell_len(headers[0]) == w
+
+
+def test_final_block_kinds_guard_every_renderer_and_zero_panel():
+    import inspect
+    import webbee.blocks as blocks_mod
+    import webbee.render as render_mod
+    from webbee.ui_tokens import block_header, renders_block
+
+    # Every RichSink public method that prints to the transcript MUST carry @renders_block with valid BLOCK_KINDS.
+    non_printing_methods = {
+        "begin_turn",
+        "mark_turn_failed",
+        "marathon_parked",
+        "remote_queued",
+        "remote_dequeued",
+        "clear",
+        "abort",
+        "clear_answer_delta",
+        "tool_output",  # updates only live _current status line; never prints to transcript
+        "usage",
+        "status",
+        "is_busy",
+        "consent_pending",
+        "resolve_consent",
+        "cancel_consent",
+        "step_for_record",
+    }
+    public_methods = [
+        name
+        for name, obj in inspect.getmembers(RichSink, predicate=inspect.isfunction)
+        if not name.startswith("_") and name not in non_printing_methods
+    ]
+    assert public_methods, "expected public transcript rendering methods on RichSink"
+    covered_kinds: set[str] = set()
+    for method_name in public_methods:
+        fn = getattr(RichSink, method_name)
+        kinds = getattr(fn, "_block_kinds", ())
+        assert kinds, f"RichSink.{method_name} prints to transcript without @renders_block(...)"
+        assert set(kinds) <= set(BLOCK_KINDS), f"RichSink.{method_name} declares unknown block kind: {kinds}"
+        covered_kinds.update(kinds)
+
+    # All 7 canonical block kinds are actually rendered by RichSink
+    assert covered_kinds == set(BLOCK_KINDS)
+
+    # Card builders in blocks.py also declare valid BLOCK_KINDS
+    for fn_name in ("build_card", "agent_card", "agent_sent_card", "job_card", "kernel_card"):
+        fn = getattr(blocks_mod, fn_name)
+        kinds = getattr(fn, "_block_kinds", ())
+        assert kinds and set(kinds) <= set(BLOCK_KINDS), f"blocks.{fn_name} missing valid @renders_block"
+
+    # Unregistered block kind is rejected everywhere
+    with pytest.raises(ValueError, match="Unknown block_kind"):
+        renders_block("invented_block")
+    with pytest.raises(ValueError, match="Unknown block_kind"):
+        block_header("invented_block", "Bad", width=80)
+
+    # Zero Rich Panel walls in both render.py and blocks.py
+    for mod in (render_mod, blocks_mod):
+        src = inspect.getsource(mod)
+        assert "from rich.panel import Panel" not in src
+        assert "Panel(" not in src

@@ -202,9 +202,8 @@ def _tool_category(tool: str, args=None, *, lang: str = "en") -> str:
 
 
 _BEE = "yellow"       # bee-yellow brand accent — logo / 🐝 / notes / busy dot ONLY
-# the mark of a message from another session. The envelope takes two cells in most terminals while the layout counts
-# one, so the glyph ran into the word after it: the emoji form and two spaces keep a clear gap in every terminal.
-AGENT_MARK = "✉️  [agent] "
+# 1-cell non-VS16 envelope glyph (U+2709) so header rules align to exact width W.
+AGENT_MARK = f"{GLYPHS['external']} [agent] "
 _ACCENT = "cyan"      # interactive chrome ONLY — live caret / mode / panel url
 
 
@@ -489,6 +488,7 @@ class RichSink:
         self._live_answer = ""          # transient streaming answer text (answer_delta frames)
         self._step_gap = False          # step/speech gap guard (safe when end_turn runs without begin_turn)
         self._awaits_reply = False      # kernel signal that the current final answer awaits a human reply
+        self._kernel_notes: list[str] = []  # structured final.kernel_notes lines for the kernel block
         self._pending_start = 0.0       # monotonic start of active tool call
         self._live_at = 0.0             # throttle clock for live line redraws
 
@@ -606,6 +606,7 @@ class RichSink:
         self._step_index = 0
         self._step_records = {}
         self._step_gap = False     # the gap just below is the first step's own: none is added above its thought
+        self._kernel_notes = []
         self.clear_answer_delta()
         self.console.print()   # breathing room between the user's message and the response
         self._nudge()
@@ -633,6 +634,13 @@ class RichSink:
         # bare test double, or a turn that never reached the kernel signal).
         _awaits_reply = bool(getattr(self, "_awaits_reply", False))
         self._awaits_reply = False
+        _raw_kn = getattr(self, "_kernel_notes", None)
+        _kernel_notes = (
+            [str(x).strip() for x in _raw_kn if str(x or "").strip()]
+            if isinstance(_raw_kn, list)
+            else []
+        )
+        self._kernel_notes = []
         self._busy = False
         # The kernel session's own queue only exists while a run is live —
         # once this turn returns COMPLETE or user-stopped, the terminal no
@@ -708,7 +716,20 @@ class RichSink:
                 trailing=trailing,
             )
         )
+        if _kernel_notes:
+            self.kernel_notes(_kernel_notes)
         self.console.print()   # breathing room before the next prompt
+        self._nudge()
+
+    @renders_block("kernel")
+    def kernel_notes(self, notes: list[str], *, meta: str = "") -> None:
+        """Render the unified ``kernel`` block for ``final.kernel_notes`` (``/facts`` or unverified claims)."""
+        clean_notes = [_clean(str(x)).strip() for x in (notes or []) if _clean(str(x)).strip()]
+        if not clean_notes:
+            return
+        from webbee import blocks
+        card = blocks.kernel_card(clean_notes, lang=self._ui_lang(), meta=meta)
+        self.console.print(card)
         self._nudge()
 
     @renders_block("error")
@@ -935,6 +956,7 @@ class RichSink:
                                     "iid": iid})
         self._nudge()
 
+    @renders_block("external", "job")
     def agent_message(self, text: str, iid: str = "", whole: str = "", who: str = "",
                       session: str = "", when: str = "") -> None:
         """Another agent's message landed in the session (either a running
@@ -951,9 +973,10 @@ class RichSink:
         if iid:
             seen.add(iid)
         from webbee import blocks
+        lang = self._ui_lang()
         raw = str(whole or "") if whole else str(text or "")
         if blocks.is_job_payload(raw, who=who):
-            card = blocks.job_card_from_text(raw)
+            card = blocks.job_card_from_text(raw, lang=lang)
         else:
             card = blocks.agent_card(
                 str(text or ""),
@@ -961,11 +984,12 @@ class RichSink:
                 who=str(who or ""),
                 session=str(session or ""),
                 when=str(when or ""),
-                agent_mark=AGENT_MARK,
+                lang=lang,
             )
         self.console.print(card)
         self._nudge()
 
+    @renders_block("external")
     def agent_sent(self, to: str, whole: str, ok: bool = True, note: str = "",
                    iid: str = "", when: str = "") -> None:
         """THIS session's agent wrote to another session (a kernel
@@ -985,11 +1009,12 @@ class RichSink:
             ok=bool(ok),
             note=str(note or ""),
             when=str(when or ""),
-            agent_mark=AGENT_MARK,
+            lang=self._ui_lang(),
         )
         self.console.print(card)
         self._nudge()
 
+    @renders_block("job")
     def job_notice(self, raw_text: str = "", *, job_id: str = "", title: str = "",
                    status: str = "", duration: str = "", body: str = "",
                    footer: str = "", raw_copy: str = "", iid: str = "",
@@ -1005,6 +1030,7 @@ class RichSink:
         if iid:
             seen.add(iid)
         from webbee import blocks
+        lang = self._ui_lang()
         if job_id or status or (body and not raw_text):
             card = blocks.job_card(
                 job_id=job_id or "job",
@@ -1015,9 +1041,10 @@ class RichSink:
                 footer=footer,
                 raw_copy=raw_copy,
                 fold_after=fold_after,
+                lang=lang,
             )
         else:
-            card = blocks.job_card_from_text(str(raw_text or ""), fold_after=fold_after)
+            card = blocks.job_card_from_text(str(raw_text or ""), fold_after=fold_after, lang=lang)
         self.console.print(card)
         self._nudge()
 
@@ -1052,6 +1079,7 @@ class RichSink:
             (f"running queued message{tail}", self._style("muted")))))
         self._nudge()
 
+    @renders_block("speech", "external")
     def foreign_turn(self, surface: str, role: str, text: str) -> None:
         """One tagged line for a turn that lives on ANOTHER surface (a
         Telegram/panel-steered turn on the shared stream, or a replayed prior
@@ -1076,6 +1104,7 @@ class RichSink:
         )))
         self._nudge()
 
+    @renders_block("question")
     def consent_dismissed(self, note: str) -> None:
         """Liveness A: the pending consent was answered on ANOTHER surface
         (e.g. relayed from Telegram) — the kernel park is over. Retire the
@@ -1416,21 +1445,24 @@ class RichSink:
         self.console.print(HeaderCopyable(blk, copy_payload))
         self._nudge()
 
+    @renders_block("kernel")
     def sessions_table(self, sessions) -> None:
-        """Active sessions as a compact table (English-only): #, session, IP,
-        last-seen, and a bee-yellow 'this device' marker for the current one."""
+        """Active sessions as a compact table: #, session, IP, last-seen,
+        and a brand-accented 'this device' marker for the current one."""
         from rich.table import Table
-        self.console.print(Text("  Active sessions", style=f"bold {_BEE}"))
+        brand_s = self._style("brand")
+        muted_s = self._style("muted")
+        self.console.print(Text("  Active sessions", style=brand_s))
         if not sessions:
-            self.console.print(Text("  (none)", style="dim"))
+            self.console.print(Text("  (none)", style=muted_s))
             self._nudge()
             return
-        t = Table(show_header=True, header_style="dim", box=None, padding=(0, 3, 0, 0))
-        t.add_column("#", style="dim", justify="right")
+        t = Table(show_header=True, header_style=muted_s, box=None, padding=(0, 3, 0, 0))
+        t.add_column("#", style=muted_s, justify="right")
         t.add_column("session")
-        t.add_column("ip", style="dim")
-        t.add_column("last seen", style="dim")
-        t.add_column("age", style="dim")
+        t.add_column("ip", style=muted_s)
+        t.add_column("last seen", style=muted_s)
+        t.add_column("age", style=muted_s)
         t.add_column("")
         for i, s in enumerate(sessions, 1):
             label = str(s.get("label") or s.get("surface") or "?")
@@ -1440,10 +1472,10 @@ class RichSink:
             # from the server's own created_at -- "" (blank cell) on an
             # older gateway that doesn't send it yet, never a fake age.
             age = _age_from_iso(str(s.get("created_at") or ""))
-            here = Text("this device", style=f"bold {_BEE}") if s.get("current") else Text("")
+            here = Text("this device", style=brand_s) if s.get("current") else Text("")
             t.add_row(str(i), label, ip, seen, age, here)
         self.console.print(_pad(t))
-        self.console.print(Text("  /sessions revoke <#>  ·  /logout-others", style="dim"))
+        self.console.print(Text("  /sessions revoke <#>  ·  /logout-others", style=muted_s))
         self._nudge()
 
     @renders_block("step")
