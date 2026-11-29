@@ -3,7 +3,7 @@ import re
 import time
 
 from rich.align import Align
-from rich.console import Console
+from rich.console import Console, Group
 from rich.markdown import Markdown
 from rich.padding import Padding
 from rich.panel import Panel
@@ -14,10 +14,12 @@ from webbee import i18n
 from webbee.sizing import trunc
 from webbee.pricing_constants import estimate_action_cost
 from webbee.ui_tokens import (
+    BODY_INDENT,
     GLYPHS,
     GridFooter,
     GridHeader,
     format_credits,
+    is_narrow,
     renders_block,
     style_for,
 )
@@ -152,18 +154,213 @@ def _tool_meta(tool: str, args=None) -> tuple[str, str]:
     return "⚡", t
 
 
+_SHELL_KIND_RU = MappingProxyType({"read": "Чтение (shell)", "check": "Проверка", "change": "Терминал"})
+_KERNEL_TOOL_RU = MappingProxyType({
+    "vault_log_read": "Чтение лога", "read_symbol": "Чтение кода",
+    "outline": "Чтение кода", "recall": "Память", "recall_context": "Память",
+    "state_lens": "Состояние", "search_history": "Поиск истории",
+    "live_sessions": "Сессии", "message_session": "Сообщение",
+})
+
+
+def _tool_category(tool: str, args=None, *, lang: str = "en") -> str:
+    """Localized 1-language category label for a tool call (no 2-col emoji)."""
+    t = (tool or "").strip()
+    if lang != "ru":
+        return _tool_meta(t, args)[1]
+    if t in ("bash", "shell", "run_command") and isinstance(args, dict):
+        kind = str((args.get("effect") or {}).get("kind") or "") if isinstance(args.get("effect"), dict) else ""
+        if kind in _SHELL_KIND_RU:
+            return _SHELL_KIND_RU[kind]
+    if t in _KERNEL_TOOL_RU:
+        return _KERNEL_TOOL_RU[t]
+    if t.startswith("conn-ssh"):
+        return "SSH"
+    if t in ("read_file", "read_document"):
+        return "Чтение файла"
+    if t in ("edit_file", "multi_edit"):
+        return "Правка файла"
+    if t == "write_file":
+        return "Запись файла"
+    if t in ("grep_code", "search_code"):
+        return "Поиск кода"
+    if t in ("glob", "list_dir"):
+        return "Список файлов"
+    if t in ("bash", "shell"):
+        return "Терминал"
+    if t in ("web_search", "read_url", "read_url_rendered"):
+        return "Веб"
+    if t in ("view_image", "inspect_page"):
+        return "Зрение"
+    if t.startswith("tasks"):
+        return "Задачи"
+    if t.startswith("notes"):
+        return "Заметки"
+    if t.startswith("mail"):
+        return "Почта"
+    return t
+
+
 _BEE = "yellow"       # bee-yellow brand accent — logo / 🐝 / notes / busy dot ONLY
 # the mark of a message from another session. The envelope takes two cells in most terminals while the layout counts
 # one, so the glyph ran into the word after it: the emoji form and two spaces keep a clear gap in every terminal.
 AGENT_MARK = "✉️  [agent] "
 _ACCENT = "cyan"      # interactive chrome ONLY — live caret / mode / panel url
 
-def _tier_thinking_style(tier: str) -> str:
-    if tier == "supersmart":
-        return "italic #5f87ff"
-    if tier == "ultrasmart":
-        return "italic #ff5fd7"
-    return "italic #5fd7af"
+
+def _tier_thinking_style(tier: str, *, console=None) -> str:
+    """Dual-contrast thinking style mapped to semantic roles (safe on dark, light, 16-color, NO_COLOR)."""
+    role = "info" if tier == "supersmart" else ("brand" if tier == "ultrasmart" else "accent")
+    base = style_for(role, console=console)
+    if not base:
+        return ""
+    # Strip bold so reasoning reads calmer than headers while keeping dual-contrast hue.
+    parts = [p for p in base.split() if p != "bold"]
+    return "italic " + " ".join(parts) if parts else "italic"
+
+
+class _StepLine:
+    """Reflow-safe unified ``step`` summary line (width-aware across 60/80/120 cols, no 2-col emojis,
+    duration/cost moved out of the 1-line summary into the expanded detail block)."""
+
+    def __init__(
+        self,
+        *,
+        idx: int,
+        ok: bool,
+        category: str,
+        tool: str,
+        arg: str,
+        summary: str,
+        expandable: bool,
+        lang: str,
+    ) -> None:
+        self.idx = idx
+        self.ok = ok
+        self.category = category
+        self.tool = tool
+        self.arg = arg
+        self.summary = summary
+        self.expandable = expandable
+        self.lang = lang
+
+    def __rich_console__(self, console, options):
+        from rich.cells import cell_len
+
+        width = options.max_width
+        narrow = is_narrow(width)
+        inner_w = max(20, width - BODY_INDENT)
+
+        mark = GLYPHS["ok"] if self.ok else GLYPHS["fail"]
+        mark_s = style_for("success" if self.ok else "danger", console=console)
+        muted_s = style_for("muted", console=console)
+        text_s = style_for("text", console=console)
+        info_s = style_for("info", console=console)
+
+        line = Text()
+        line.append(f"{mark} ", style=mark_s)
+        line.append(f"{self.idx}. ", style=muted_s)
+        if self.category and self.category != self.tool:
+            line.append(self.category, style=text_s)
+            line.append(f" · {self.tool}", style=muted_s)
+        else:
+            line.append(self.tool, style=text_s)
+
+        arg_clean = " ".join(self.arg.split())
+        if arg_clean:
+            hint_reserve = 3 if (self.expandable and narrow) else 0
+            budget = inner_w - cell_len(line.plain) - 3 - hint_reserve
+            max_arg = max(8, min(20 if narrow else (28 if width <= 96 else 48), budget))
+            arg_disp = arg_clean if len(arg_clean) <= max_arg else arg_clean[: max_arg - 1].rstrip() + "…"
+            line.append(f" ({arg_disp})", style=info_s)
+
+        hint_text = (
+            GLYPHS["collapsed"]
+            if narrow
+            else f"{GLYPHS['collapsed']} {i18n.t('details', lang=self.lang)}"
+        )
+
+        if self.summary:
+            flat_sum = " ".join(self.summary.split())
+            hint_w = (2 + cell_len(hint_text)) if self.expandable else 0
+            fits_one_line = (
+                "\n" not in self.summary
+                and cell_len(line.plain) + 4 + cell_len(flat_sum) + hint_w <= inner_w
+            )
+            if fits_one_line:
+                line.append(" -> ", style=muted_s)
+                line.append(flat_sum, style=muted_s)
+            else:
+                line.append("\n  -> ", style=muted_s)
+                line.append(self.summary, style=muted_s)
+
+        if self.expandable:
+            line.append(f"  {hint_text}", style=muted_s)
+
+        yield Padding(line, (0, 0, 0, BODY_INDENT))
+
+
+class _DiffBody:
+    """Reflow-safe dual-contrast unified diff body without vertical ``│`` borders."""
+
+    def __init__(self, lines: list[str], *, hidden_count: int = 0, lang: str = "en") -> None:
+        self.lines = lines
+        self.hidden_count = hidden_count
+        self.lang = lang
+
+    def __rich_console__(self, console, options):
+        narrow = is_narrow(options.max_width)
+        add_s = style_for("success", console=console)
+        del_s = style_for("danger", console=console)
+        hunk_s = style_for("info", console=console)
+        muted_s = style_for("muted", console=console)
+        head_s = style_for("text", console=console)
+        if head_s == "" and style_for("muted", console=console):
+            head_s = "bold"
+
+        body = Text()
+        for i, raw in enumerate(self.lines):
+            if i:
+                body.append("\n")
+            ln = _clean(raw)
+            if raw.startswith("+++") or raw.startswith("---"):
+                body.append(ln, style=head_s)
+            elif raw.startswith("@@"):
+                body.append(ln, style=hunk_s)
+            elif raw.startswith("+"):
+                body.append(ln, style=add_s)
+            elif raw.startswith("-"):
+                body.append(ln, style=del_s)
+            else:
+                body.append(ln, style=muted_s)
+        if self.hidden_count > 0:
+            more = i18n.t("diff_more_lines", lang=self.lang, count=self.hidden_count)
+            hint = GLYPHS["collapsed"] if narrow else f"{GLYPHS['collapsed']} {i18n.t('details', lang=self.lang)}"
+            body.append(f"\n… {more}  {hint}", style=muted_s)
+        yield Padding(body, (0, 0, 0, BODY_INDENT))
+
+
+class _StepDetailBody:
+    """Reflow-safe borderless body for ``RichSink.step_detail``."""
+
+    def __init__(self, *, head: str, args_text: str, res_text: str, lang: str) -> None:
+        self.head = head
+        self.args_text = args_text
+        self.res_text = res_text
+        self.lang = lang
+
+    def __rich_console__(self, console, options):
+        muted_s = style_for("muted", console=console)
+        text_s = style_for("text", console=console)
+        args_lbl = i18n.t("expand_args_label", lang=self.lang)
+        res_lbl = i18n.t("expand_result_label", lang=self.lang)
+        body = Text()
+        body.append(self.head, style=muted_s)
+        body.append(f"\n\n{args_lbl}:\n", style=muted_s)
+        body.append(self.args_text, style=text_s)
+        body.append(f"\n\n{res_lbl}:\n", style=muted_s)
+        body.append(self.res_text, style=text_s)
+        yield Padding(body, (0, 0, 0, BODY_INDENT))
 
 # ---- welcome copy (single source of truth for the splash + its tests) ------
 # The privacy promise is claims-disciplined: every clause is TRUE and enforced
@@ -616,6 +813,7 @@ class RichSink:
                 return
         self._nudge()
 
+    @renders_block("step")
     def todos(self, items: list, total: int, done: int) -> None:
         """Checklist state for the coding TODO scratchpad. The kernel
         republishes the FULL list on every todo_write; each update replaces
@@ -646,18 +844,30 @@ class RichSink:
             return
         self._todos_inline(items, total, done)
 
+    @renders_block("step")
     def _todos_inline(self, items, total, done) -> None:
-        """The Claude-Code-style INLINE checklist render (the pre-0.3.15
-        behavior, verbatim): one line per item — ✓ completed (dim, struck) ·
-        ▶ in progress (bold, so "what's happening now" pops) · ○ pending
-        (muted), order preserved. Used by the headless/non-dock path on every
-        todo frame and by end_turn's one-shot scrollback record in the dock."""
+        """Inline checklist rendered on the unified borderless ``step`` grid:
+        1-col glyphs (✓ done, ▸ active, · pending), dual-contrast semantic
+        roles, single UI language, zero 2-col emojis or vertical borders."""
+        lang = self._ui_lang()
         try:
-            head = f"📋 Todos ({int(done)}/{int(total)})"
+            meta = i18n.t("plan_done", lang=lang, done=int(done), total=int(total))
         except (TypeError, ValueError):
-            head = "📋 Todos"
-        body = Text()                          # empty base style — segments below
-        body.append(head, style=f"bold {_BEE}")   # carry their OWN, no bleed-through
+            meta = ""
+        header = GridHeader(
+            block_kind="step",
+            title=i18n.t("plan_title", lang=lang),
+            glyph_key="collapsed",
+            meta=meta,
+        )
+        ok_s = self._style("success")
+        active_s = self._style("info_bold")
+        muted_s = self._style("muted")
+        text_s = self._style("text")
+        done_text_s = f"{muted_s} strike".strip() if muted_s else ""
+        active_text_s = f"bold {text_s}".strip() if muted_s else ""
+        body = Text()
+        first = True
         for item in (items if isinstance(items, (list, tuple)) else ()):
             if not isinstance(item, dict):
                 continue                       # malformed entry — skip, never raise
@@ -666,14 +876,20 @@ class RichSink:
                 continue
             status = str(item.get("status", "") or "")
             if status == "completed":
-                glyph, g_style, t_style = "✓", "green", "dim strike"
+                glyph, g_style, t_style = GLYPHS["ok"], ok_s, done_text_s
             elif status == "in_progress":
-                glyph, g_style, t_style = "▶", f"bold {_BEE}", "bold"
+                glyph, g_style, t_style = GLYPHS["collapsed"], active_s, active_text_s
             else:                              # pending / unknown -> not started yet
-                glyph, g_style, t_style = "○", "grey66", "grey66"
-            body.append(f"\n  {glyph} ", style=g_style)
+                glyph, g_style, t_style = "·", muted_s, muted_s
+            if not first:
+                body.append("\n")
+            first = False
+            body.append(f"{glyph} ", style=g_style)
             body.append(content, style=t_style)
-        self.console.print(_pad(body))
+        parts = [header]
+        if body.plain:
+            parts.append(Padding(body, (0, 0, 0, BODY_INDENT)))
+        self.console.print(Group(*parts))
         self._nudge()
 
     @renders_block("speech")
@@ -827,15 +1043,13 @@ class RichSink:
         del rows[idx]
         self._nudge()
 
+    @renders_block("step")
     def queued_run(self, remaining: int) -> None:
-        """The tiny lifecycle marker printed right before a drained queued
-        line starts: `▶ running queued message` (+ how many still wait) — a
-        drain is never a silent start; the drained text's normal ❯ user_echo
-        follows immediately."""
+        """Lifecycle marker printed right before a drained queued line starts."""
         tail = f" · {remaining} still queued" if remaining else ""
         self.console.print(_pad(Text.assemble(
-            ("▶ ", f"bold {_BEE}"),
-            (f"running queued message{tail}", "italic grey66"))))
+            (f"{GLYPHS['collapsed']} ", self._style("brand")),
+            (f"running queued message{tail}", self._style("muted")))))
         self._nudge()
 
     def foreign_turn(self, surface: str, role: str, text: str) -> None:
@@ -903,14 +1117,17 @@ class RichSink:
         self._nudge()
 
     # ---- TurnSink -------------------------------------------------------
+    @renders_block("step")
     def tool_start(self, tool: str, args: dict) -> None:
         self._tools += 1
         arg = call_subject(tool, args)
         self._pending = (tool, str(arg))
+        self._pending_start = self._clock()
         w = self.console.width
         self._current = f"{tool} {str(arg)[:trunc(w, 0.3, 40)]}".strip()
         self._nudge()  # the completed line is printed in tool_result
 
+    @renders_block("step")
     def thinking_live(self, say: str) -> None:
         """The words she is writing now, before the thought is finished: the newest of them on the live line. The
         finished thought is printed by ``thinking``; nothing is printed here."""
@@ -920,7 +1137,7 @@ class RichSink:
         self._live_at = now
         text = " ".join(_clean(say).split())
         room = trunc(self.console.width, 0.7, 70)
-        self._current = "💭 " + (text if len(text) <= room else "…" + text[-(room - 1):])
+        self._current = f"{GLYPHS['thought']} " + (text if len(text) <= room else "…" + text[-(room - 1):])
         self._nudge()
 
     @renders_block("speech")
@@ -959,62 +1176,57 @@ class RichSink:
         self._current = f"{tool} › {_clean(line).strip()[:trunc(w, 0.6, 60)]}"
         self._nudge()
 
+    @renders_block("step")
     def tool_result(self, tool: str, ok: bool, summary: str, detail=None) -> None:
         # detail: {"args", "result"} of an action the client ran itself -- a click on the line opens it whole
+        lang = self._ui_lang()
         _tool, arg = self._pending if self._pending[0] else (tool, "")
-        icon, category = _tool_meta(_tool, detail.get("args") if isinstance(detail, dict) else None)
-        mark = "✓" if ok else "✗"
-        mark_color = "bold green" if ok else "bold red"
-        w = self.console.width
+        category = _tool_category(_tool, detail.get("args") if isinstance(detail, dict) else None, lang=lang)
         duration_ms = 0
-        if hasattr(self, "_pending_start") and self._pending_start > 0:
-            duration_ms = max(0, int((self._clock() - self._pending_start) * 1000))
+        if getattr(self, "_pending_start", 0.0) > 0:
+            duration_ms = max(0, int(round((self._clock() - self._pending_start) * 1000)))
         self._pending = ("", "")
         self._pending_start = 0.0
         cost_cr = estimate_action_cost(_tool, arg)
-        dur_str = f"{duration_ms}ms" if duration_ms > 0 else "<1ms"
-        cost_str = f"{cost_cr:.2f} cr"
         self._step_index += 1
         idx = self._step_index
-        line = Text()
-        line.append(f"{idx}. ", style="dim")
-        line.append(f"{icon}  ")
-        line.append(f"{category:<12} ", style="bold white" if cost_cr > 0 else "none")
-        prefix_len = len(f"{idx}. ") + 4 + 13 + _GUTTER
-        right_len = 8 + 9 + 3 + len(_tool)
-        available_arg = max(16, w - prefix_len - right_len - 2)
         arg_clean = _clean(arg).strip()
-        if len(arg_clean) > available_arg:
-            arg_disp = arg_clean[:available_arg - 1] + "…"
-        else:
-            arg_disp = arg_clean
-        line.append(f"{arg_disp:<{available_arg}} ", style="cyan" if cost_cr > 0 else "none")
-        line.append(f"{dur_str:>6}  ", style="dim")
-        line.append(f"{cost_str:>7}  ", style="cyan" if cost_cr > 0 else "dim")
-        line.append(f"{mark}  ", style=mark_color)
-        line.append(f"{_tool}", style="dim grey50")
         clean_summary = _clean(summary).strip()
-        if clean_summary:
-            line.append(chr(10))
-            line.append("   └─ ", style="dim grey50")
-            line.append(clean_summary, style="dim")
-        if isinstance(detail, dict):
+        is_expandable = isinstance(detail, dict)
+        shown = _StepLine(
+            idx=idx,
+            ok=ok,
+            category=category,
+            tool=_clean(_tool),
+            arg=arg_clean,
+            summary=clean_summary,
+            expandable=is_expandable,
+            lang=lang,
+        )
+        if is_expandable:
             from webbee.expand import Expandable, step_body
-            line.append("  ▸ click for all" if clean_summary else chr(10) + "   └─ ▸ click for all",
-                        style="dim grey50")
             _args, _res = detail.get("args"), detail.get("result")
             if callable(detail.get("remote")):      # the server ran it: its record is asked for at the first open
                 from webbee.expand import RemoteStep
-                _remote = RemoteStep(_tool, _args, detail["remote"], _clean)
-                _line = Expandable(_pad(line), lambda: _pad(_remote.body()), _remote.text)
+                _remote = RemoteStep(
+                    _tool, _args, detail["remote"], _clean,
+                    duration_ms=duration_ms, cost_cr=cost_cr, lang=lang,
+                )
+                _line = Expandable(shown, lambda: _remote.body(), _remote.text)
                 _line.remote = _remote
                 self.console.print(_line)
             else:
                 from webbee.expand import step_text
-                self.console.print(Expandable(_pad(line), lambda: _pad(step_body(_tool, _args, _res, _clean)),
-                                              lambda: step_text(_args, _res, _clean)))
+                self.console.print(Expandable(
+                    shown,
+                    lambda: step_body(
+                        _tool, _args, _res, _clean,
+                        duration_ms=duration_ms, cost_cr=cost_cr, lang=lang,
+                    ),
+                    lambda: step_text(_args, _res, _clean),
+                ))
         else:
-            self.console.print(_pad(line))
+            self.console.print(shown)
         rc = getattr(self.console, "record_count", None)
         if callable(rc):
             self._step_records[rc() - 1] = self._step_index
@@ -1185,94 +1397,93 @@ class RichSink:
         self.console.print(Text("  /sessions revoke <#>  ·  /logout-others", style="dim"))
         self._nudge()
 
+    @renders_block("step")
     def tool_diff(self, tool: str, diff: str) -> None:
-        """0.3.40 (I-STREAM-STEP-DIFF): a compact unified diff right after a
-        write_file/edit_file/multi_edit result -- "what did that edit
-        actually change", without opening the file yourself. Manually
-        colored (no Syntax/pygments dependency, no extra import weight):
-        `+` lines green, `-` lines red, `@@` hunk headers dim-cyan, file
-        header lines (`---`/`+++`) and everything else dim -- the same
-        3-color convention `git diff` itself uses, just plain Rich Text so
-        it costs nothing beyond what's already imported. Wrapped in the SAME
-        dim-bordered Panel as `step_detail` for one consistent "extra detail"
-        visual language, title names the tool so it reads standalone even if
-        scrolled past the result line above it."""
+        """Borderless unified diff on the ``step`` grid (zero vertical ``│``
+        bars for clean drag-copy, dual-contrast diff colors, click-to-expand
+        when > 60 lines)."""
         if not diff:
             return
-        body = Text()
+        lang = self._ui_lang()
         lines = diff.splitlines()
-        cap = 200   # hard render cap -- _DIFF_CAP already bounds chars; this bounds LINES
-        shown = lines[:cap]
-        for i, line in enumerate(shown):
-            if i:
-                body.append("\n")
-            if line.startswith("+++") or line.startswith("---"):
-                body.append(_clean(line), style="dim bold")
-            elif line.startswith("@@"):
-                body.append(_clean(line), style="cyan dim")
-            elif line.startswith("+"):
-                body.append(_clean(line), style="green")
-            elif line.startswith("-"):
-                body.append(_clean(line), style="red")
-            else:
-                body.append(_clean(line), style="dim")
-        cap = 40 if len(lines) > 60 else cap      # a long diff shows its head; a click opens the rest in place
-        panel_lines = lines[:cap]
-        if len(lines) > cap:
-            body = Text()
-            for i, line in enumerate(panel_lines):
-                if i:
-                    body.append("\n")
-                body.append(_clean(line), style=("dim bold" if line.startswith(("+++", "---")) else
-                                                 "cyan dim" if line.startswith("@@") else
-                                                 "green" if line.startswith("+") else
-                                                 "red" if line.startswith("-") else "dim"))
-            body.append(f"\n… {len(lines) - cap} more lines (truncated here) -- ▸ click for all", style="dim italic")
-        panel = _pad(Panel(body, border_style="dim", title=f"diff · {tool}" if tool else "diff",
-                           title_align="left"))
-        if len(lines) > cap:
+        cap = 40 if len(lines) > 60 else 200
+        shown_lines = lines[:cap]
+        hidden = max(0, len(lines) - cap)
+        clean_tool = _clean(tool).strip()
+        title = (
+            i18n.t("diff_title", lang=lang, tool=clean_tool)
+            if clean_tool
+            else ("изменения" if lang == "ru" else "diff")
+        )
+        header = GridHeader(
+            block_kind="step",
+            title=title,
+            glyph_key="collapsed",
+            action=f"{GLYPHS['copy']} {i18n.t('copy', lang=lang)}",
+            action_narrow=GLYPHS["copy"],
+        )
+        body = _DiffBody(shown_lines, hidden_count=hidden, lang=lang)
+        block = Group(header, body)
+        _all = "\n".join(_clean(ln) for ln in lines)
+        if hidden > 0:
             from webbee.expand import Expandable, diff_rest
             _rest = lines[cap:]
-            _all = "\n".join(_clean(ln) for ln in lines)
-            self.console.print(Expandable(panel, lambda: _pad(diff_rest(_rest, _clean)), lambda: _all))
+            self.console.print(Expandable(block, lambda: diff_rest(_rest, _clean, lang=lang), lambda: _all))
         else:
-            self.console.print(panel)
+            from webbee.expand import HeaderCopyable
+            self.console.print(HeaderCopyable(block, _all))
         self._nudge()
 
+    @renders_block("step")
     def step_detail(self, detail: dict) -> None:
-        """P1b drill-down: one bordered block — facts row + bounded
-        args/result previews (already PII-masked server-side)."""
+        """P1b drill-down on the borderless ``step`` grid (zero vertical ``│``)."""
+        lang = self._ui_lang()
+
         def _prev(p):
             p = p or {}
-            note = f"  (truncated, {p.get('total_bytes', 0)} bytes total)" if p.get("truncated") else ""
+            note = (
+                f"  ({i18n.t('step_truncated_bytes', lang=lang, total=p.get('total_bytes', 0))})"
+                if p.get("truncated")
+                else ""
+            )
             return (_clean(p.get("preview", ""))[:2000]) + note
 
-        mark = "✓" if detail.get("ok") else "✗"
-        head = (f"{mark} {detail.get('app_id', '')}·{detail.get('tool', '')}  "
-                f"{(detail.get('duration_ms', 0) or 0) / 1000:.1f}s  "
-                f"trace {detail.get('trace_id', '')}")
-        body = f"{head}\n\nargs:\n{_prev(detail.get('args'))}\n\nresult:\n{_prev(detail.get('result'))}"
-        self.console.print(_pad(Panel(body, border_style="dim", title="step detail", title_align="left")))
+        mark = GLYPHS["ok"] if detail.get("ok") else GLYPHS["fail"]
+        dur_s = i18n.fmt_duration((detail.get("duration_ms", 0) or 0) / 1000.0, lang=lang)
+        app_id = _clean(detail.get("app_id", ""))
+        tool_name = _clean(detail.get("tool", ""))
+        trace_id = _clean(detail.get("trace_id", ""))
+        head = f"{mark} {app_id}·{tool_name} · {dur_s} · trace {trace_id}"
+        args_text = _prev(detail.get("args"))
+        res_text = _prev(detail.get("result"))
+        header = GridHeader(
+            block_kind="step",
+            title=i18n.t("step_detail_title", lang=lang),
+            glyph_key="collapsed",
+            action=f"{GLYPHS['copy']} {i18n.t('copy', lang=lang)}",
+            action_narrow=GLYPHS["copy"],
+        )
+        body = _StepDetailBody(head=head, args_text=args_text, res_text=res_text, lang=lang)
+        from webbee.expand import Copyable
+        raw_copy = f"{head}\n\n{args_text}\n\n{res_text}"
+        self.console.print(Copyable(Group(header, body), raw_copy))
         self._nudge()
 
+    @renders_block("step")
     def progress(self, text: str) -> None:
         if text:
-            self.console.print(_pad(Text(_clean(text), style="dim italic")))
+            self.console.print(Padding(Text(_clean(text), style=self._style("muted")), (0, 0, 0, BODY_INDENT)))
             self._nudge()
 
+    @renders_block("step")
     def thinking(self, text: str, tier: str = "", say: str = "", kind: str = "", lines=None) -> None:
-        if self._current.startswith("💭 "):
+        if self._current.startswith((f"{GLYPHS['thought']} ", "💭 ")):
             self._current = ""            # the thought is finished: its live line gives way to the printed block
-        # System-driven reasoning as a distinct 💭 block — visually colored in the active
-        # model's hue family so the user immediately perceives which model is reasoning.
-        # A frame that names its parts (kind): the words for the person (say) are the block; the step's protocol
-        # (lines: learned / expect / need) is one small dim line under it, cut to the width; a provider's own
-        # reasoning stream (native) is not drawn. The owner, 2026-11-26: "the right thoughts, not everything
-        # in a row". The kernel names the parts, this only draws them.
+        lang = self._ui_lang()
+        muted_s = self._style("muted")
         if kind:
             if kind == "native":
                 return
-            # the label comes off the wire as the value does: both are cleaned of terminal escapes
             proto = " · ".join(f"{_clean(str(k))}: {_clean(str(v))}" for k, v in (lines or {}).items()
                                if str(v or "").strip())
             if not (say or proto):
@@ -1283,25 +1494,27 @@ class RichSink:
                     tier = load_tier() or "webbeesmart"
                 except Exception:
                     tier = "webbeesmart"
-            t_now = time.strftime("%H:%M:%S")
-            # a step stands apart from the one before it: one empty line above its thought (the owner 2026-11-26:
-            # the steps ran into each other). Not after the turn's own opening gap -- never two in a row.
+            t_now = self._wall_hms()
             if getattr(self, "_step_gap", False):
                 self.console.print()
             self._step_gap = True
             if say:
-                self.console.print(_pad(Text.assemble(
-                    (f"{t_now} ", "dim grey50"), ("💭 ", "dim"), (_clean(say), _tier_thinking_style(tier)))))
+                self.console.print(Padding(Text.assemble(
+                    (f"{GLYPHS['thought']} ", muted_s),
+                    (_clean(say), _tier_thinking_style(tier, console=self.console)),
+                    (f" · {t_now}", muted_s),
+                ), (0, 0, 0, BODY_INDENT)))
             if proto:
-                # the step's protocol is one small line cut to the width -- and a click opens it whole, each label
-                # on its own line (before, what did not fit was simply gone past the right edge)
                 from webbee.expand import Expandable, protocol_body
                 shown = {_clean(str(k)): _clean(str(v)) for k, v in (lines or {}).items() if str(v or "").strip()}
-                small = Text.assemble(("         " if say else f"{t_now} ", "dim grey50"), (proto, "dim grey50"))
+                prefix = "  " if say else f"{GLYPHS['thought']} {t_now} · "
+                small = Text.assemble((prefix, muted_s), (proto, muted_s))
                 small.no_wrap, small.overflow = True, "ellipsis"
                 self.console.print(Expandable(
-                    _pad(small), lambda: _pad(protocol_body(shown)),
-                    lambda: "\n".join(f"{k}: {v}" for k, v in shown.items())))
+                    Padding(small, (0, 0, 0, BODY_INDENT)),
+                    lambda: protocol_body(shown, lang=lang),
+                    lambda: "\n".join(f"{k}: {v}" for k, v in shown.items()),
+                ))
             self._nudge()
             return
         if text:
@@ -1311,14 +1524,14 @@ class RichSink:
                     tier = load_tier() or "webbeesmart"
                 except Exception:
                     tier = "webbeesmart"
-            style = _tier_thinking_style(tier)
-            t_now = time.strftime("%H:%M:%S")
+            style = _tier_thinking_style(tier, console=self.console)
+            t_now = self._wall_hms()
             line = Text.assemble(
-                (f"{t_now} ", "dim grey50"),
-                ("💭 ", "dim"),
+                (f"{GLYPHS['thought']} ", muted_s),
                 (_clean(text), style),
+                (f" · {t_now}", muted_s),
             )
-            self.console.print(_pad(line))
+            self.console.print(Padding(line, (0, 0, 0, BODY_INDENT)))
             self._nudge()
 
     @renders_block("error")

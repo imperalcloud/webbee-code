@@ -36,7 +36,7 @@ def test_a_click_opens_the_whole_action_under_its_line_and_a_second_click_puts_e
     pane, _ = _pane()
     closed = _rows(pane)
     assert CMD not in "\n".join(closed)                        # the line shows the command cut
-    assert any("▸ click for all" in ln for ln in closed)
+    assert any("▸ details" in ln for ln in closed)
     line = _at(pane, "Shell Exec")
     assert pane.toggle_at(line)
     opened = _rows(pane)
@@ -45,7 +45,7 @@ def test_a_click_opens_the_whole_action_under_its_line_and_a_second_click_puts_e
     for part in ("tests/test_a.py ....F", "FAILED tests/test_a.py::test_x", "1 failed, 4 passed", "[exit 1]"):
         assert part in text
     # the block stands between its own line and the next one: nothing after it moved out of order
-    assert _at(pane, "click the action to close") == line + 2
+    assert _at(pane, "click to collapse") == line + 2
     assert _at(pane, "a line after it") > _at(pane, "[exit 1]")
     assert pane.toggle_at(line)
     assert _rows(pane) == closed                                # closed again: line for line as it was
@@ -91,7 +91,7 @@ def test_the_view_stays_on_the_clicked_action_when_the_reader_scrolled_up():
     line = _at(pane, "Shell Exec")
     pane._follow, pane._offset = False, line
     pane.toggle_at(line)
-    assert _rows(pane)[pane._offset].strip().startswith("1. ") and pane._follow is False
+    assert _rows(pane)[pane._offset].strip().startswith("✗ 1. ") and pane._follow is False
 
 
 def test_a_long_diff_shows_its_head_and_a_click_opens_the_rest():
@@ -167,14 +167,14 @@ def test_a_server_run_action_opens_with_the_servers_record_of_it():
     line = _at(pane, "update_post")
     record = pane.toggle_at(line)
     assert record and record.remote.state == "new" and asked == []
-    assert "asking the server" in "\n".join(_rows(pane))                 # open at once, the record on its way
+    assert "loading detail from server" in "\n".join(_rows(pane))         # open at once, the record on its way
     assert asyncio.run(record.remote.load()) is True and asked == ["call_7"]
     pane.rerender()
     text = "\n".join(_rows(pane))
-    assert "asking the server" not in text
+    assert "loading detail from server" not in text
     assert '"id": 2248' in text and '"title": "cPanel alternatives"' in text
     assert '"link": "https://example.org/p/2248"' in text
-    assert "the server keeps the first part of 31368 bytes" in text      # said, not hidden
+    assert "(first part of 31368 bytes)" in text                          # said, not hidden
     assert asyncio.run(record.remote.load()) is False and asked == ["call_7"]      # asked once
     pane.toggle_at(line)
     assert _rows(pane) == closed
@@ -189,7 +189,7 @@ def test_a_server_run_action_with_no_record_says_so():
     record = pane.toggle_at(_at(pane, "update_post"))
     asyncio.run(record.remote.load())
     pane.rerender()
-    assert "the server holds no record of this action" in "\n".join(_rows(pane))
+    assert "no server record held" in "\n".join(_rows(pane))
 
     async def boom(step_id):
         raise RuntimeError("offline")
@@ -278,13 +278,13 @@ def test_a_click_on_an_opened_blocks_head_copies_the_whole_action_as_plain_text(
     line = _at(pane, "Shell Exec")
     pane.toggle_at(line)
     opened = _rows(pane)
-    assert pane.toggle_at(_at(pane, "click here to copy all")) and _rows(pane) == opened      # copied, still open
+    assert pane.toggle_at(_at(pane, "copy all")) and _rows(pane) == opened      # copied, still open
     (text,) = got
     assert text.startswith("$ " + CMD + "\ntimeout: 120\n\ntests/test_a.py ....F\n")
     assert text.endswith("[exit 1]") and "▾" not in text and "─" not in text
     assert ("long " * 40).strip() in text                              # a long line is ONE line, not as wrapped
     pane.toggle_at(_at(pane, "FAILED tests"))                           # anywhere else in the block: it closes
-    assert len(got) == 1 and "click here to copy all" not in "\n".join(_rows(pane))
+    assert len(got) == 1 and "copy all" not in "\n".join(_rows(pane))
 
 
 def test_a_click_on_an_opened_diffs_head_copies_the_whole_diff(monkeypatch):
@@ -296,7 +296,7 @@ def test_a_click_on_an_opened_diffs_head_copies_the_whole_diff(monkeypatch):
     got = []
     monkeypatch.setattr(cb, "copy_to_clipboard", lambda t: got.append(t) or "copied")
     pane.toggle_at(_at(pane, "more lines"))
-    pane.toggle_at(_at(pane, "copy the whole diff"))
+    pane.toggle_at(_at(pane, "copy all"))
     assert got == [diff]
 
 
@@ -322,11 +322,11 @@ def test_a_click_keeps_the_clicked_line_on_its_screen_row_while_a_long_answer_st
     top_before = _rows(pane)[pane._offset]
     assert "Абзац ответа" in "\n".join(_rows(pane)[pane._offset:line]) or top_before == ""
     pane.toggle_at(line)
-    assert _rows(pane)[pane._offset + 7].strip().startswith("1. ")      # the action is where it was on the screen
+    assert _rows(pane)[pane._offset + 7].strip().startswith("✗ 1. ")      # the action is where it was on the screen
     assert _rows(pane)[pane._offset] == top_before                        # and so is everything above it
     opened_offset = pane._offset
     pane.toggle_at(_at(pane, "Shell Exec"))                               # close: back, nothing moved
-    assert pane._offset == opened_offset and _rows(pane)[pane._offset + 7].strip().startswith("1. ")
+    assert pane._offset == opened_offset and _rows(pane)[pane._offset + 7].strip().startswith("✗ 1. ")
 
 
 def test_a_click_while_the_page_follows_the_tail_does_not_jump_either():
@@ -338,7 +338,7 @@ def test_a_click_while_the_page_follows_the_tail_does_not_jump_either():
     target = _at(pane, "Shell Exec")
     pane._offset = target - 3                              # the reader scrolled up to the action; follow flag stale
     pane.toggle_at(target)
-    assert _rows(pane)[pane._offset + 3].strip().startswith("1. ")
+    assert _rows(pane)[pane._offset + 3].strip().startswith("✗ 1. ")
     assert screen_row >= 0
 
 

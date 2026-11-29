@@ -156,7 +156,7 @@ def test_ext_action_default_icon():
     s.tool_result("tasks·list_tasks", True, "200 open")
     out = s.console.export_text()
     assert "tasks·list_tasks" in out and "200 open" in out
-    assert "⚡" in out
+    assert "✓" in out and "│" not in out
 
 
 def test_usage_and_clear_still_work():
@@ -496,11 +496,13 @@ def test_progress_wraps_with_gutter():
 
 
 def test_thinking_uses_explicit_ultrasmart_hue():
-    """The visible thinking body must use the selected tier, never cyan chrome."""
-    s = _sink()
+    """The visible thinking body must use the dual-contrast brand hue for ultrasmart."""
+    c = Console(record=True, width=80, force_terminal=True, color_system="truecolor")
+    s = RichSink(console=c, live_enabled=False, input_fn=lambda p: "", clock=lambda: 0.0)
     s.thinking("ultrasmart reasoning", tier="ultrasmart")
-    rendered = s.console.export_text(styles=True)
-    assert "255;95;215" in rendered or "#ff5fd7" in rendered
+    rendered = c.export_text(styles=True)
+    # brand token #8b5cf6 -> RGB 139;92;246
+    assert "139;92;246" in rendered or "#8b5cf6" in rendered
     assert "ultrasmart reasoning" in rendered
 
 
@@ -603,17 +605,17 @@ def test_queued_run_marker_announces_the_drain():
     s, c = _rec_sink()
     s.queued_run(2)
     out = c.export_text()
-    assert "▶ running queued message" in out and "2 still queued" in out
+    assert "▸ running queued message" in out and "2 still queued" in out
 
 
 def test_queued_run_marker_omits_zero_remaining():
     s, c = _rec_sink()
     s.queued_run(0)
     out = c.export_text()
-    assert "▶ running queued message" in out and "still queued" not in out
+    assert "▸ running queued message" in out and "still queued" not in out
 
 
-# ── todos — the full Claude-Code-style checklist (0.3.12) ─────────────────────
+# ── todos — borderless Plan checklist on the step grid ────────────────────────
 
 
 def test_todos_renders_full_checklist_with_status_glyphs():
@@ -624,8 +626,8 @@ def test_todos_renders_full_checklist_with_status_glyphs():
         {"content": "run tests", "status": "pending"},
     ], 3, 1)
     out = c.export_text()
-    assert "📋 Todos (1/3)" in out
-    assert "✓" in out and "▶" in out and "○" in out       # one glyph per status
+    assert "─ ▸ Plan · 1/3" in out and "│" not in out
+    assert "✓" in out and "▸" in out and "·" in out       # one 1-cell glyph per status
     # every item visible, list ORDER preserved
     assert out.index("map the repo") < out.index("fix the bug") < out.index("run tests")
 
@@ -634,7 +636,7 @@ def test_todos_glyph_sits_on_its_item_line():
     s, c = _rec_sink()
     s.todos([{"content": "only item", "status": "in_progress"}], 1, 0)
     lines = c.export_text().splitlines()
-    assert any("▶" in ln and "only item" in ln for ln in lines)
+    assert any("▸" in ln and "only item" in ln for ln in lines)
     assert not NO_CYRILLIC.search(c.export_text())        # English UI only
 
 
@@ -643,21 +645,21 @@ def test_todos_malformed_items_and_counts_never_raise():
     s.todos(["garbage", None, {"status": "pending"}, {"content": "real", "status": "weird"}],
             "x", None)                                    # bad counts too
     out = c.export_text()
-    assert "📋 Todos" in out
+    assert "─ ▸ Plan" in out
     assert "real" in out and "garbage" not in out         # malformed entries skipped
-    assert "○" in out                                     # unknown status -> pending glyph
+    assert "· real" in out                                # unknown status -> pending glyph
 
 
 def test_todos_items_not_a_list_never_raises():
     s, c = _rec_sink()
     s.todos("nope", 2, 1)                                 # type: ignore[arg-type]
-    assert "📋 Todos (1/2)" in c.export_text()
+    assert "─ ▸ Plan · 1/2" in c.export_text()
 
 
 def test_todos_empty_list_renders_minimal_header():
     s, c = _rec_sink()
     s.todos([], 0, 0)
-    assert "📋 Todos (0/0)" in c.export_text()
+    assert "─ ▸ Plan · 0/0" in c.export_text()
 
 
 def test_todos_strips_control_bytes_from_content():
@@ -902,11 +904,11 @@ def test_dock_end_turn_records_checklist_once_then_panel_persists():
     s.todos([{"content": "ship it", "status": "in_progress"}], 3, 1)
     s.end_turn("done")
     out = c.export_text(clear=False)
-    assert "📋 Todos (1/3)" in out and "▶" in out    # ONE scrollback record
+    assert "─ ▸ Plan · 1/3" in out and "▸ ship it" in out    # ONE scrollback record
     assert rows and s.current_todos is rows          # STICKY — panel survives idle
     # a later turn that never touches the list re-records NOTHING
     s.begin_turn(); s.end_turn("again")
-    assert c.export_text().count("📋 Todos") == 1
+    assert c.export_text().count("─ ▸ Plan") == 1
 
 
 def test_dock_interrupted_turn_still_records_the_checklist():
@@ -917,7 +919,7 @@ def test_dock_interrupted_turn_still_records_the_checklist():
     s.todos([{"content": "half done", "status": "in_progress"}], 2, 0)
     s.abort()
     s.end_turn("")
-    assert "📋 Todos (0/2)" in c.export_text()
+    assert "─ ▸ Plan · 0/2" in c.export_text()
     assert s.current_todos                            # abort never wipes the plan
 
 
@@ -934,7 +936,7 @@ def test_headless_todos_keep_the_full_inline_render():
     s, c = _rec_sink()                                # no on_output → no dock panel
     s.todos([{"content": "fix the bug", "status": "in_progress"}], 1, 0)
     out = c.export_text()
-    assert "📋 Todos (0/1)" in out and "▶" in out     # inline render as before
+    assert "─ ▸ Plan · 0/1" in out and "▸ fix the bug" in out     # inline render as before
     assert s.current_todos == [{"content": "fix the bug",
                                 "status": "in_progress"}]   # twin state still kept
 
@@ -1046,7 +1048,8 @@ def test_tool_diff_caps_very_long_diffs_without_crashing():
     s.tool_diff("write_file", diff)
     out = s.console.export_text()
     assert "line 0" in out
-    assert "truncated" in out.lower()
+    assert "460 more lines" in out and "line 499" not in out
+    assert "│" not in out
 
 
 # --------------------------------------------------------------------------
@@ -1224,12 +1227,12 @@ def test_a_thought_being_written_is_on_the_live_line_and_the_finished_one_takes_
     sink = RichSink(Console(file=buf, width=100, force_terminal=False), live_enabled=False, clock=lambda: now[0])
     printed = buf.getvalue()
     show_thinking_live(sink, "", {"type": "thinking_delta", "kind": "step", "say": "Читаю файл"})
-    assert sink.status()["current"] == "💭 Читаю файл" and buf.getvalue() == printed
+    assert sink.status()["current"] == "› Читаю файл" and buf.getvalue() == printed
     now[0] += 1
     long = "слово " * 60
     show_thinking_live(sink, "", {"type": "thinking_delta", "kind": "step", "say": long})
     cur = sink.status()["current"]
-    assert cur.startswith("💭 …") and cur.endswith("слово") and len(cur) < 100      # the newest words, not the oldest
+    assert cur.startswith("› …") and cur.endswith("слово") and len(cur) < 100      # the newest words, not the oldest
     now[0] += 1
     show_thinking_live(sink, "", {"type": "thinking_delta", "kind": "native", "say": "hidden"})
     show_thinking_live(sink, "", {"type": "thinking_delta", "kind": "step", "say": ""})

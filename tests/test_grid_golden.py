@@ -604,3 +604,190 @@ def test_commit3_error_render_methods_declare_valid_block_kinds():
         kinds = getattr(fn, "_block_kinds", ())
         assert "error" in kinds, f"RichSink.{method_name} missing @renders_block('error')"
         assert set(kinds) <= set(BLOCK_KINDS)
+
+
+# ---- Golden snapshots & invariants: step block (Commit 4) -------------------
+
+_EN_STEP_LEAKS_IN_RU = (
+    "click for all",
+    "click the action to close",
+    "click here to copy all",
+    "copy the whole diff",
+    "details",
+    "Plan",
+    "diff ·",
+    "Todos",
+)
+
+
+@pytest.mark.parametrize("width", [60, 80, 120])
+@pytest.mark.parametrize("lang", ["ru", "en"])
+@pytest.mark.parametrize("mode", ["truecolor", "ansi16", "none"])
+def test_step_tool_result_collapsed_hides_cost_time_and_fits_width(width: int, lang: str, mode: str):
+    sink, buf = _make_sink(width=width, lang=lang, mode=mode, clock_vals=(10.0, 10.014))
+    sink.begin_turn()
+    sink.thinking(
+        "raw",
+        say="Смотрю входящие." if lang == "ru" else "Checking inbox.",
+        kind="step",
+        lines={"expect": "exit 0"},
+    )
+    sink.tool_start("mail·read_message", {"id": "482"})
+    sink.tool_result(
+        "mail·read_message",
+        True,
+        "Инвойс #91" if lang == "ru" else "Invoice #91",
+        detail={"args": {"id": "482"}, "result": {"ok": True, "content": "From: Stripe, $48"}},
+    )
+    raw = buf.getvalue()
+    plain_lines = _assert_grid_geometry(raw, width, no_color=(mode == "none"))
+    joined = "\n".join(plain_lines)
+
+    assert GLYPHS["thought"] in joined
+    assert GLYPHS["ok"] in joined
+    assert "mail·read_message" in joined
+    assert "482" in joined
+    # Duration and credit cost must NOT crowd the collapsed 1-line step summary
+    assert "0.05 cr" not in joined
+    assert "14ms" not in joined and "14мс" not in joined
+    # Narrow terminals compact the expand hint to single glyph ▸
+    if width <= NARROW_WIDTH:
+        assert GLYPHS["collapsed"] in joined
+        assert "подробнее" not in joined and "details" not in joined
+    else:
+        expected_hint = "▸ подробнее" if lang == "ru" else "▸ details"
+        assert expected_hint in joined
+    # No 2-col emojis in step chrome
+    for banned in ("💭", "📋", "⚡", "✉️", "🔐", "💳"):
+        assert banned not in joined
+    if lang == "ru":
+        for leak in _EN_STEP_LEAKS_IN_RU:
+            assert leak not in joined
+    else:
+        assert not _CYRILLIC_RE.search(joined)
+
+
+@pytest.mark.parametrize("lang", ["ru", "en"])
+def test_step_tool_result_expanded_shows_duration_and_cost_and_reflows(lang: str):
+    pane = OutputPane(width=80)
+    now = [10.0]
+    sink = RichSink(
+        console=pane.console,
+        live_enabled=False,
+        on_output=pane.notify,
+        clock=lambda: now[0],
+        lang=lang,
+        time_fn=lambda: "14:46:24",
+    )
+    sink.begin_turn()
+    sink.tool_start("mail·read_message", {"id": "482"})
+    now[0] += 0.014
+    sink.tool_result(
+        "mail·read_message",
+        True,
+        "Инвойс #91" if lang == "ru" else "Invoice #91",
+        detail={"args": {"id": "482"}, "result": {"ok": True, "content": "From: Stripe, $48"}},
+    )
+
+    closed_plain = "\n".join(_strip_ansi(ln) for ln in pane._all_lines())
+    assert "0.05 cr" not in closed_plain
+
+    rows = [_strip_ansi(ln) for ln in pane._all_lines()]
+    step_row = next(i for i, ln in enumerate(rows) if "mail·read_message" in ln)
+    assert pane.toggle_at(step_row)
+
+    opened_plain = "\n".join(_strip_ansi(ln) for ln in pane._all_lines())
+    expected_dur = "14мс" if lang == "ru" else "14ms"
+    assert f"mail·read_message · {expected_dur} · 0.05 cr" in opened_plain
+    assert "From: Stripe, $48" in opened_plain
+    assert "│" not in opened_plain
+
+    for w in (60, 120, 80):
+        pane.reflow(w)
+        reflowed = "\n".join(_strip_ansi(ln) for ln in pane._all_lines())
+        _assert_grid_geometry(reflowed, w)
+
+    # Second click collapses back cleanly
+    rows_open = [_strip_ansi(ln) for ln in pane._all_lines()]
+    step_row_open = next(i for i, ln in enumerate(rows_open) if "mail·read_message" in ln)
+    assert pane.toggle_at(step_row_open)
+    reclosed = "\n".join(_strip_ansi(ln) for ln in pane._all_lines())
+    assert "0.05 cr" not in reclosed
+
+
+@pytest.mark.parametrize("width", [60, 80, 120])
+@pytest.mark.parametrize("lang", ["ru", "en"])
+@pytest.mark.parametrize("mode", ["truecolor", "ansi16", "none"])
+def test_step_diff_plan_and_detail_borderless_rules(width: int, lang: str, mode: str):
+    sink, buf = _make_sink(width=width, lang=lang, mode=mode)
+    sink.tool_diff(
+        "edit_file",
+        "--- a/app.py\n+++ b/app.py\n@@ -1,2 +1,2 @@\n-old = 1\n+new = 2\n",
+    )
+    sink.todos(
+        [
+            {"content": "Шаг 1" if lang == "ru" else "Step 1", "status": "completed"},
+            {"content": "Шаг 2" if lang == "ru" else "Step 2", "status": "in_progress"},
+            {"content": "Шаг 3" if lang == "ru" else "Step 3", "status": "pending"},
+        ],
+        3,
+        1,
+    )
+    sink.step_detail(
+        {
+            "ok": True,
+            "app_id": "mail",
+            "tool": "read_message",
+            "duration_ms": 14,
+            "trace_id": "tr-42",
+            "args": {"preview": "{'id': '482'}"},
+            "result": {"preview": "Invoice #91", "truncated": False},
+        }
+    )
+
+    raw = buf.getvalue()
+    plain_lines = _assert_grid_geometry(raw, width, no_color=(mode == "none"))
+    joined = "\n".join(plain_lines)
+
+    assert "edit_file" in joined
+    assert "-old = 1" in joined and "+new = 2" in joined
+    assert "1/3" in joined
+    assert "tr-42" in joined
+    assert "📋" not in joined and "▶" not in joined and "○" not in joined
+
+    rule_headers = [ln for ln in plain_lines if ln.startswith("  ─ ")]
+    assert len(rule_headers) == 3  # diff, plan, step_detail
+    if width <= NARROW_WIDTH:
+        assert "копировать" not in joined and "copy" not in joined
+        assert GLYPHS["copy"] in rule_headers[0]
+    else:
+        copy_word = "копировать" if lang == "ru" else "copy"
+        assert copy_word in rule_headers[0]
+
+    if lang == "ru":
+        assert "План" in joined
+        assert "изменения · edit_file" in joined
+        for leak in _EN_STEP_LEAKS_IN_RU:
+            assert leak not in joined
+    else:
+        assert "Plan" in joined
+        assert "diff · edit_file" in joined
+        assert not _CYRILLIC_RE.search(joined)
+
+
+def test_commit4_step_render_methods_declare_valid_block_kinds():
+    for method_name in (
+        "tool_start",
+        "tool_result",
+        "tool_diff",
+        "step_detail",
+        "thinking",
+        "thinking_live",
+        "todos",
+        "_todos_inline",
+        "queued_run",
+    ):
+        fn = getattr(RichSink, method_name)
+        kinds = getattr(fn, "_block_kinds", ())
+        assert "step" in kinds, f"RichSink.{method_name} missing @renders_block('step')"
+        assert set(kinds) <= set(BLOCK_KINDS)
