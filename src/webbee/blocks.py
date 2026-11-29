@@ -46,7 +46,7 @@ _CTRL = re.compile(
     r"|[\x00-\x08\x0b-\x1f\x7f]"
 )
 
-_JOB_ID_RE = re.compile(r"^j(\d+)\b")
+_JOB_ID_RE = re.compile(r"^j(\d+)(?=\s|$)")
 _CONV_RE = re.compile(r"conversation=([A-Za-z0-9_.:-]+)")
 
 
@@ -292,36 +292,62 @@ def parse_agent_message(
     )
 
 
-def _split_status_duration(status_text: str) -> tuple[str, str]:
-    """Split a kernel/local job status string into ``(status, duration)``."""
+def _parse_known_status(status_text: str) -> tuple[str, str] | None:
+    """Strictly parse a known kernel/local job status string into ``(status, duration)``.
+
+    Returns ``None`` if ``status_text`` does not match any known status emitted by
+    ``imperal_kernel/core/session_jobs.py::line`` or ``webbee/jobs.py::line_of``.
+    """
     s = _clean(status_text).strip()
     if not s:
-        return "info", ""
-    # e.g. "done (exit 0, 12 min 5 s)" or "failed (exit 2, 45 s)"
-    m = re.match(r"^(done|failed)\s*\((exit\s+-?\d+)(?:,\s*([^)]+))?\)", s)
+        return None
+    # e.g. "done (exit 0, 12 min 5 s)" or "failed (exit 2, 45 s)" or "done (exit 0)"
+    m = re.match(r"^(done|failed)\s*\((exit\s+-?\d+)(?:,\s*([^)]+))?\)$", s)
     if m:
         st = f"{m.group(1)} ({m.group(2)})"
         dur = (m.group(3) or "").strip()
         return st, dur
-    # e.g. "running for 2 min 14 s" or "cancelled after 5 s"
-    m = re.match(r"^(running|cancelled)\s+(?:for|after)\s+(.+)$", s)
+    # e.g. "running", "running for 2 min 14 s", "cancelled", "cancelled after 5 s"
+    # (also tolerates kernel's unread/quiet suffix on running local/remote jobs)
+    m = re.match(
+        r"^(running|cancelled)(?:\s+(?:for|after)\s+(\d+\s+min\s+\d+\s+s|\d+\s+s))?"
+        r"(?:\s+(?:\(the kernel could not read it|as last heard ).*)?$",
+        s,
+    )
     if m:
-        return m.group(1), m.group(2).strip()
-    # e.g. "lost (its process is gone...)"
-    if s.startswith("lost"):
+        return m.group(1), (m.group(2) or "").strip()
+    # e.g. "lost" or "lost (its process is gone and left no exit code)"
+    if s == "lost" or s.startswith("lost ("):
         return "lost", ""
-    return s, ""
+    # local jobs.line_of fallback when state could not be read
+    if s == "unreadable":
+        return "unreadable", ""
+    return None
+
+
+def _split_status_duration(status_text: str) -> tuple[str, str]:
+    """Split a known kernel/local job status string into ``(status, duration)``."""
+    parsed = _parse_known_status(status_text)
+    if parsed is not None:
+        return parsed
+    return (_clean(status_text).strip() or "info"), ""
+
+
+_KERNEL_LINE_RE = re.compile(r'^"([^"]*)"(?:\s+on\s+.+?)?:\s+(.+)$')
 
 
 def parse_job_notice(raw_text: str) -> ParsedJobNotice:
-    """Parse any kernel/local job notification text into structured card fields.
+    """Parse ONLY known kernel/local job notification formats into structured card fields.
 
-    Handles:
-      * ``core/session_jobs.py::end_fact`` (``[A JOB OF THIS SESSION ENDED -- ...]\\n...``)
-      * ``core/session_jobs.py::line`` (``j2 "title" on ...: done (exit 0, 5 s) -- `cmd` ``)
-      * ``webbee/jobs.py::line_of`` (``j2  done (exit 0)  title  `cmd` ``)
-      * ``AgentSession._adopt`` background start / refusal strings
-      * Broken or empty strings (never raises)
+    Known formats:
+      1. ``core/session_jobs.py::end_fact`` (``[A JOB OF THIS SESSION ENDED -- ...]\\n...``)
+      2. ``core/session_jobs.py::line`` (``j2 "title" on ...: done (exit 0, 5 s) -- `cmd` ``)
+      3. ``webbee/jobs.py::line_of`` (``j2  done (exit 0)  title  `cmd` ``)
+      4. ``AgentSession._adopt`` background start / refusal strings
+
+    Anything that does NOT match a known format is NOT guessed into header fields:
+    the card gets a plain ``⚙ job`` (or ``⚙ jN`` if a job id is the first word)
+    header with empty status/title and the entire cleaned text kept verbatim as body.
     """
     text = _clean(raw_text).replace("\r\n", "\n").replace("\r", "\n").strip()
     from_kernel_fact = False
@@ -342,8 +368,67 @@ def parse_job_notice(raw_text: str) -> ParsedJobNotice:
     log_path = ""
     hint_text = ""
     output_lines: list[str] = []
+    matched = False
 
-    # Parse body lines (log path + output tail)
+    # Parse head line strictly against known formats
+    m_id = _JOB_ID_RE.match(head)
+    if m_id:
+        job_id = f"j{m_id.group(1)}"
+        tail_head = head[m_id.end():].strip()
+
+        if tail_head.startswith("in the background:"):
+            # Format 4a: AgentSession._adopt success: "j3 in the background: `cmd` -- /jobs lists..."
+            matched = True
+            status = "started (background)"
+            after = tail_head[len("in the background:"):].strip()
+            what, _, hint = after.partition(" -- ")
+            title = what.strip().strip("`")
+            command = title
+            if hint:
+                hint_text = hint.strip()
+        elif "  " in tail_head:
+            # Format 3: webbee/jobs.py::line_of: "j2  done (exit 0)  title  `cmd`"
+            cols = [c.strip() for c in tail_head.split("  ") if c.strip()]
+            known = _parse_known_status(cols[0]) if cols else None
+            if known is not None:
+                matched = True
+                status, duration = known
+                if len(cols) >= 2:
+                    title = cols[1].strip("`")
+                if len(cols) >= 3:
+                    command = cols[2].strip("`")
+        else:
+            # Format 2: core/session_jobs.py::line: 'j2 "title" on host: failed (exit 2, 12 s) -- `cmd`'
+            m_k = _KERNEL_LINE_RE.match(tail_head)
+            if m_k:
+                stat_part, _, cmd_part = m_k.group(2).partition(" -- ")
+                known = _parse_known_status(stat_part)
+                if known is not None:
+                    matched = True
+                    title = m_k.group(1)
+                    status, duration = known
+                    if cmd_part:
+                        command = cmd_part.strip().strip("`")
+    elif head.startswith("not sent to the background:"):
+        # Format 4b: AgentSession._adopt refusal
+        matched = True
+        status = "not backgrounded"
+        output_lines.append(head[len("not sent to the background:"):].strip())
+
+    if not matched:
+        # Unknown format: never guess title/status/duration from arbitrary text.
+        footer = JOB_FACT_DISCLAIMER if from_kernel_fact else ""
+        return ParsedJobNotice(
+            job_id=job_id,
+            title="",
+            status="",
+            duration="",
+            body=text,
+            footer=footer,
+            raw_copy=text,
+        )
+
+    # Parse body lines (log path + output tail) for known formats
     in_output = False
     for ln in rest:
         stripped = ln.strip()
@@ -357,58 +442,11 @@ def parse_job_notice(raw_text: str) -> ParsedJobNotice:
             continue
         output_lines.append(ln)
 
-    # Parse head line
-    m_id = _JOB_ID_RE.match(head)
-    if m_id:
-        job_id = f"j{m_id.group(1)}"
-        tail_head = head[m_id.end():].strip()
-
-        if tail_head.startswith("in the background:"):
-            # Local Ctrl+Z / /bg adoption: "j3 in the background: `cmd` -- /jobs lists..."
-            status = "started (background)"
-            after = tail_head[len("in the background:"):].strip()
-            what, _, hint = after.partition(" -- ")
-            title = what.strip().strip("`")
-            command = title
-            if hint:
-                hint_text = hint.strip()
-        elif "  " in tail_head and ":" not in tail_head.split("  ", 1)[0]:
-            # Local jobs.line_of: "j2  done (exit 0)  title  `cmd`"
-            cols = [c.strip() for c in tail_head.split("  ") if c.strip()]
-            if cols:
-                status, duration = _split_status_duration(cols[0])
-            if len(cols) >= 2:
-                title = cols[1].strip("`")
-            if len(cols) >= 3:
-                command = cols[2].strip("`")
-        else:
-            # Kernel session_jobs.line: 'j2 "title" on host: failed (exit 2, 12 s) -- `cmd`'
-            left, sep, right = tail_head.partition(": ")
-            if sep:
-                m_q = re.match(r'^"([^"]*)"', left)
-                if m_q:
-                    title = m_q.group(1)
-                else:
-                    title = left.split(" on ", 1)[0].strip()
-                stat_part, _, cmd_part = right.partition(" -- ")
-                status, duration = _split_status_duration(stat_part)
-                if cmd_part:
-                    command = cmd_part.strip().strip("`")
-            else:
-                title = tail_head
-    elif head.startswith("not sent to the background:"):
-        status = "not backgrounded"
-        output_lines.insert(0, head[len("not sent to the background:"):].strip())
-    elif head:
-        output_lines.insert(0, head)
-
     body_parts = []
     if command and not output_lines and (command != title or len(command) > 36):
         body_parts.append(f"$ {command}")
     if output_lines:
         body_parts.append("\n".join(output_lines).strip("\n"))
-    elif title and not status:
-        body_parts.append(title)
     body = "\n".join(p for p in body_parts if p).strip()
 
     footer_parts = []
@@ -424,7 +462,7 @@ def parse_job_notice(raw_text: str) -> ParsedJobNotice:
     return ParsedJobNotice(
         job_id=job_id,
         title=title,
-        status=status or "info",
+        status=status,
         duration=duration,
         body=body,
         footer=footer,
@@ -515,7 +553,7 @@ def job_card(
     *,
     job_id: str = "job",
     title: str = "",
-    status: str = "info",
+    status: str = "",
     duration: str = "",
     body: str = "",
     footer: str = "",
@@ -528,14 +566,15 @@ def job_card(
     jtitle = _clean(title).strip()
     if len(jtitle) > 36:
         jtitle = jtitle[:35].rstrip() + "…"
-    jstatus = _clean(status).strip() or "info"
+    jstatus = _clean(status).strip()
     jdur = _clean(duration).strip()
 
     head = Text()
     head.append(f"⚙ {jid}", style=head_style)
     if jtitle:
         head.append(f" · {jtitle}", style="bold white")
-    head.append(f" · {glyph} {jstatus}", style=head_style)
+    if jstatus:
+        head.append(f" · {glyph} {jstatus}", style=head_style)
     if jdur:
         head.append(f" · {jdur}", style="dim grey50")
 

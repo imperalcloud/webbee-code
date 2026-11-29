@@ -392,6 +392,67 @@ def test_broken_and_empty_agent_messages_degrade_cleanly():
     assert "NOT SENT" in out
 
 
+def test_unknown_job_text_formats_keep_simple_header_and_verbatim_body():
+    """Any job text not matching a known kernel/local format must NOT be guessed into
+    title/status/duration fields: show simple `⚙ job` (or `⚙ jN` when jN is the first
+    word) and render the full text verbatim in the body."""
+    s1 = "j3 done in 1m 44s: pytest -q\nexit 0\n9052 passed"
+    c1 = blocks.job_card_from_text(s1)
+    out1 = _export(c1, width=80)
+    first1 = next(ln for ln in out1.splitlines() if "⚙" in ln)
+    assert "⚙ j3" in first1
+    assert "done in 1m 44s" not in first1
+    assert "pytest -q" not in first1
+    assert "info" not in first1
+    assert "j3 done in 1m 44s: pytest -q" in out1
+    assert "exit 0" in out1
+    assert "9052 passed" in out1
+    assert c1.copy_text == s1
+
+    s2 = "j6 · pytest webbee/tests -q · done (exit 0) · 1m 44s\n1669 passed"
+    c2 = blocks.job_card_from_text(s2)
+    out2 = _export(c2, width=80)
+    first2 = next(ln for ln in out2.splitlines() if "⚙" in ln)
+    assert "⚙ j6" in first2
+    assert "· ·" not in first2
+    assert "pytest" not in first2
+    assert "info" not in first2
+    assert "j6 · pytest webbee/tests -q · done (exit 0) · 1m 44s" in out2
+    assert "1669 passed" in out2
+    assert c2.copy_text == s2
+
+    s3 = "`pytest -q` ended before it was moved: its result is the call's own"
+    c3 = blocks.job_card_from_text(s3)
+    out3 = _export(c3, width=80)
+    first3 = next(ln for ln in out3.splitlines() if "⚙" in ln)
+    assert "⚙ job" in first3
+    assert "info" not in first3
+    assert s3 in out3
+
+    # jN prefix attached to non-whitespace (e.g. j3-foo) is NOT a job id
+    s4 = "j3-foo: custom line"
+    c4 = blocks.job_card_from_text(s4)
+    first4 = next(ln for ln in _export(c4, width=80).splitlines() if "⚙" in ln)
+    assert "⚙ job" in first4
+    assert "⚙ j3" not in first4
+
+
+def test_known_local_line_of_and_kernel_line_formats_parse_cleanly():
+    # webbee/jobs.py::line_of
+    local_line = "j2  done (exit 0)  unit tests  `pytest -q`"
+    out_local = _export(blocks.job_card_from_text(local_line), width=96)
+    assert "⚙ j2 · unit tests · ✓ done (exit 0)" in out_local
+
+    # imperal_kernel/core/session_jobs.py::line (running + cancelled)
+    k_run = 'j5 "build app" on the person\'s own machine: running for 2 min 14 s -- `npm run build`'
+    out_run = _export(blocks.job_card_from_text(k_run), width=96)
+    assert "⚙ j5 · build app · ▶ running · 2 min 14 s" in out_run
+
+    k_can = 'j8 "slow test" on host-1: cancelled after 15 s -- `make test`'
+    out_can = _export(blocks.job_card_from_text(k_can), width=96)
+    assert "⚙ j8 · slow test · ■ cancelled · 15 s" in out_can
+
+
 def test_broken_and_empty_job_notices_degrade_cleanly():
     s = RichSink(Console(record=True, width=80, force_terminal=False), live_enabled=False)
 
