@@ -48,3 +48,39 @@ def test_signed_out_when_no_token():
     async def get(path): return {}
     a = asyncio.run(fetch_account(_Cfg(), boom, get=get))
     assert a.signed_in is False
+
+
+def test_account_extracts_locale_from_me_and_attributes():
+    async def get_top(path):
+        if path == "/v1/auth/me":
+            return {"email": "v@imperal.io", "locale": "ru-UA", "attributes": {}}
+        raise RuntimeError("404")
+
+    a = _run(get_top)
+    assert a.signed_in and a.lang == "ru-UA"
+
+    async def get_attr(path):
+        if path == "/v1/auth/me":
+            return {"email": "v@imperal.io", "attributes": {"language": "en_US"}}
+        raise RuntimeError("404")
+
+    b = _run(get_attr)
+    assert b.signed_in and b.lang == "en_US"
+
+
+def test_account_extracts_locale_from_me_and_attributes():
+    async def get_top(path):
+        if path == "/v1/auth/me":
+            return {"email": "v@imperal.io", "locale": "ru-UA", "attributes": {}}
+        raise RuntimeError("404")
+
+    a = _run(get_top)
+    assert a.signed_in and a.lang == "ru-UA"
+
+    async def get_attr(path):
+        if path == "/v1/auth/me":
+            return {"email": "v@imperal.io", "attributes": {"language": "en_US"}}
+        raise RuntimeError("404")
+
+    b = _run(get_attr)
+    assert b.signed_in and b.lang == "en_US"

@@ -13,6 +13,7 @@ class Account:
     plan_renews: str = ""
     dev_tier: str = ""
     member_since: str = ""
+    lang: str = ""
 
 
 def _fmt_month(iso: str) -> str:
@@ -81,6 +82,15 @@ async def fetch_account(cfg, token_provider, *, get=None) -> Account:
     attrs = me.get("attributes") or {}
     sub = sub or {}
     dev = dev or {}
+    raw_lang = (
+        me.get("locale")
+        or me.get("lang")
+        or me.get("language")
+        or attrs.get("locale")
+        or attrs.get("lang")
+        or attrs.get("language")
+        or ""
+    )
     return Account(
         signed_in=True,
         email=str(me.get("email", "") or ""),
@@ -90,4 +100,5 @@ async def fetch_account(cfg, token_provider, *, get=None) -> Account:
         plan_renews=_fmt_day(str(sub.get("expires_at", "") or "")),
         dev_tier=str(dev.get("tier", "") or attrs.get("developer_tier", "") or ""),
         member_since=_fmt_month(str(me.get("created_at", "") or dev.get("registered_at", "") or "")),
+        lang=str(raw_lang or ""),
     )
