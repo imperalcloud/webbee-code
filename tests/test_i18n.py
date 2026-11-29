@@ -82,7 +82,7 @@ def test_translate_formatting_and_single_language(monkeypatch, tmp_path):
     assert i18n.t("needs_reply", lang="en") == "Waiting for your reply"
     assert i18n.t("needs_reply", lang="ru") == "Нужен твой ответ"
     assert i18n.t("footer_credits", lang="en", credits="0.10") == "0.10 cr"
-    assert i18n.t("footer_credits", lang="ru", credits="0.10") == "0.10 cr"
+    assert i18n.t("footer_credits", lang="ru", credits="0.10") == "0.10 кр"
     assert i18n.fmt_actions(1, lang="en") == "1 action"
     assert i18n.fmt_actions(3, lang="en") == "3 actions"
     assert i18n.fmt_actions(1, lang="ru") == "1 действие"

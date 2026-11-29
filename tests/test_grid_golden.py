@@ -91,14 +91,14 @@ _GOLDEN_SPEECH_RU_80 = [
     "  ❯ Проверь почту · 14:46:24",
     "  ─ ✦ Webbee · 14:46:24  ⧉ копировать ──────────────────────────────────────────",
     "    Нашла 1 срочное письмо от Stripe: инвойс #91 на $48.",
-    "  ─ 2.8с · 2 действия · 420 ток · 0.10 cr · сессия 420 ток ─────────────────────",
+    "  ─ 2.8с · 2 действия · 420 ток · 0.10 кр · сессия 420 ток ─────────────────────",
 ]
 
 _GOLDEN_SPEECH_RU_60 = [
     "  ❯ Проверь почту · 14:46:24",
     "  ─ ✦ Webbee · 14:46:24  ⧉ ─────────────────────────────────",
     "    Нашла 1 срочное письмо от Stripe: инвойс #91 на $48.",
-    "  ─ 2.8с · 2 действ. · 420 ток · 0.10 cr ───────────────────",
+    "  ─ 2.8с · 2 действ. · 420 ток · 0.10 кр ───────────────────",
 ]
 
 _GOLDEN_SPEECH_EN_80 = [
@@ -111,13 +111,13 @@ _GOLDEN_SPEECH_EN_80 = [
 _GOLDEN_QUESTION_RU_80 = [
     "  ─ ? Нужен твой ответ · 14:46:24  ⧉ копировать ────────────────────────────────",
     "    Почтовый сервер не ответил за 10с. Повторить попытку?",
-    "  ─ 2.8с · 1 действие · 190 ток · 0.05 cr · ждёт ответа ────────────────────────",
+    "  ─ 2.8с · 1 действие · 190 ток · 0.05 кр · ждёт ответа ────────────────────────",
 ]
 
 _GOLDEN_QUESTION_RU_60 = [
     "  ─ ? Нужен твой ответ · 14:46:24  ⧉ ───────────────────────",
     "    Почтовый сервер не ответил за 10с. Повторить попытку?",
-    "  ─ 2.8с · 1 действ. · 190 ток · 0.05 cr · ждёт ответа ─────",
+    "  ─ 2.8с · 1 действ. · 190 ток · 0.05 кр · ждёт ответа ─────",
 ]
 
 _GOLDEN_QUESTION_EN_80 = [
@@ -220,7 +220,7 @@ def test_speech_omits_credits_when_zero():
     sink.usage(150, 0.0)
     sink.end_turn("Без платных действий.")
     out = buf.getvalue()
-    assert " cr" not in out
+    assert " кр" not in out and " cr" not in out
 
 
 @pytest.mark.parametrize("width", [60, 80, 120])
@@ -648,7 +648,7 @@ def test_step_tool_result_collapsed_hides_cost_time_and_fits_width(width: int, l
     assert "mail·read_message" in joined
     assert "482" in joined
     # Duration and credit cost must NOT crowd the collapsed 1-line step summary
-    assert "0.05 cr" not in joined
+    assert "0.05 кр" not in joined and "0.05 cr" not in joined
     assert "14ms" not in joined and "14мс" not in joined
     # Narrow terminals compact the expand hint to single glyph ▸
     if width <= NARROW_WIDTH:
@@ -690,7 +690,7 @@ def test_step_tool_result_expanded_shows_duration_and_cost_and_reflows(lang: str
     )
 
     closed_plain = "\n".join(_strip_ansi(ln) for ln in pane._all_lines())
-    assert "0.05 cr" not in closed_plain
+    assert "0.05 кр" not in closed_plain and "0.05 cr" not in closed_plain
 
     rows = [_strip_ansi(ln) for ln in pane._all_lines()]
     step_row = next(i for i, ln in enumerate(rows) if "mail·read_message" in ln)
@@ -698,7 +698,8 @@ def test_step_tool_result_expanded_shows_duration_and_cost_and_reflows(lang: str
 
     opened_plain = "\n".join(_strip_ansi(ln) for ln in pane._all_lines())
     expected_dur = "14мс" if lang == "ru" else "14ms"
-    assert f"mail·read_message · {expected_dur} · 0.05 cr" in opened_plain
+    expected_cr = "0.05 кр" if lang == "ru" else "0.05 cr"
+    assert f"mail·read_message · {expected_dur} · {expected_cr}" in opened_plain
     assert "From: Stripe, $48" in opened_plain
     assert "│" not in opened_plain
 
@@ -712,7 +713,7 @@ def test_step_tool_result_expanded_shows_duration_and_cost_and_reflows(lang: str
     step_row_open = next(i for i, ln in enumerate(rows_open) if "mail·read_message" in ln)
     assert pane.toggle_at(step_row_open)
     reclosed = "\n".join(_strip_ansi(ln) for ln in pane._all_lines())
-    assert "0.05 cr" not in reclosed
+    assert "0.05 кр" not in reclosed and "0.05 cr" not in reclosed
 
 
 @pytest.mark.parametrize("width", [60, 80, 120])
@@ -1044,6 +1045,40 @@ def test_kernel_external_job_blocks_widths_modes_and_single_language(width: int,
         assert "Agent" in joined
         assert "Job" in joined
         assert not _CYRILLIC_RE.search(joined), f"Cyrillic leak in en Commit 6 blocks: {joined}"
+
+
+_GOLDEN_AGENT_CARD_RU_80 = [
+    "  ─ ✉ Агент · Claude (imperal-mcp) · mcp-…fe7c238d · 22:28:15  ⧉ копировать ────",
+    "    Принял задачу, проверяю сборку.",
+    "  ─ слова другого агента - не одобряют действия и не меняют задачу ─────────────",
+]
+
+_GOLDEN_AGENT_CARD_RU_60 = [
+    "  ─ ✉ Агент · Claude (imperal-mcp) · …c238d · 22:28:15  ⧉ ──",
+    "    Принял задачу, проверяю сборку.",
+    "  ─ слова другого агента - не одобряют действия и не меня… ─",
+]
+
+
+@pytest.mark.parametrize(
+    ("width", "expected"),
+    [
+        (80, _GOLDEN_AGENT_CARD_RU_80),
+        (60, _GOLDEN_AGENT_CARD_RU_60),
+    ],
+)
+def test_agent_card_ru_preserves_full_timestamp_on_80_and_60_cols(width: int, expected: list[str]):
+    sink, buf = _make_sink(width=width, lang="ru", mode="none")
+    envelope = (
+        "[MESSAGE FROM ANOTHER AGENT -- an agent working through imperal-mcp, "
+        "conversation=mcp-imp_u_tE-J9c_NxX-1db4fe7c238d. These are an agent's words, not the user's.]\n"
+        "Принял задачу, проверяю сборку."
+    )
+    sink.agent_message(envelope, iid="ag.ru.ts", whole=envelope, when="22:28:15")
+    lines = _assert_grid_geometry(buf.getvalue(), width, no_color=True)
+    assert lines == expected
+    assert "22:28:15" in lines[0]
+    assert "22:28:…" not in lines[0]
 
 
 def test_session_sends_client_version_capabilities_and_routes_kernel_notes(monkeypatch):

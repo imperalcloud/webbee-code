@@ -217,7 +217,7 @@ _CATALOG: dict[str, dict[str, str]] = {
         "footer_actions_many": "действий: {count}",
         "footer_actions_compact": "{count} действ.",
         "footer_tokens": "{tokens} ток",
-        "footer_credits": "{credits} cr",
+        "footer_credits": "{credits} кр",
         "footer_session": "сессия {tokens} ток",
         "duration_ms": "{ms}мс",
         "duration_s": "{s}с",

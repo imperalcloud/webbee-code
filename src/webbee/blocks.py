@@ -68,10 +68,23 @@ def _pad(renderable):
     return Padding(renderable, (0, 0, 0, _GUTTER))
 
 
-def short_session(session_id: str) -> str:
+def short_session(session_id: str, *, max_len: int | None = None) -> str:
     """Compact a long session id while preserving its surface prefix and tail."""
     sid = _clean(session_id).strip().rstrip(".,;)")
-    if not sid or len(sid) <= 24:
+    if not sid:
+        return ""
+    if max_len is not None:
+        cap = max(4, int(max_len))
+        if len(sid) <= cap:
+            return sid
+        prefix, sep, _ = sid.partition("-")
+        if sep and len(prefix) <= 10:
+            pref = f"{prefix}-…"
+            tail_n = cap - len(pref)
+            if tail_n >= 4:
+                return f"{pref}{sid[-tail_n:]}"
+        return f"…{sid[-(cap - 1):]}"
+    if len(sid) <= 24:
         return sid
     prefix, sep, _ = sid.partition("-")
     if sep and len(prefix) <= 10:
@@ -632,19 +645,40 @@ def agent_card(
     """Build a unified ``external`` block for an incoming message from another agent session."""
     active = i18n.resolve_lang(explicit=lang)
     msg = parse_agent_message(text, whole=whole, who=who, session=session, when=when)
-    who_shown = msg.who if len(msg.who) <= 28 else msg.who[:27].rstrip() + "…"
+    who_base = msg.who if len(msg.who) <= 28 else msg.who[:27].rstrip() + "…"
     agent_lbl = i18n.t("external_agent", lang=active)
-    short_sid = short_session(msg.session) if msg.session else ""
 
     def _head(console):
         acc_s = style_for("accent", console=console)
         muted_s = style_for("muted", console=console)
+        w = max(40, int(getattr(console, "width", 80) or 80))
+        copy_lbl = GLYPHS["copy"] if w <= 68 else f"{GLYPHS['copy']} {i18n.t('copy', lang=active)}"
+        # rule_line reserves: prefix ("  ─ " = 4) + sep ("  " = 2) + copy_lbl + " " (1) + min_right ("──" = 2)
+        avail = w - (9 + len(copy_lbl))
+        fixed_prefix = f"{GLYPHS['external']} {agent_lbl}"
+        when_part = f" · {msg.when}"
+        who_shown = who_base
+        short_sid = ""
+        if msg.session:
+            room_for_sid = avail - len(fixed_prefix) - 3 - len(who_shown) - 3 - len(when_part)
+            if room_for_sid >= 17:
+                short_sid = short_session(msg.session)
+            elif room_for_sid >= 5:
+                short_sid = short_session(msg.session, max_len=min(13, room_for_sid))
+            else:
+                # Guarantee full HH:MM:SS fits even with a long sender on narrow terminals
+                max_who = max(8, avail - len(fixed_prefix) - 3 - 3 - 5 - len(when_part))
+                if len(who_shown) > max_who:
+                    who_shown = who_shown[: max_who - 1].rstrip() + "…"
+                room_for_sid = avail - len(fixed_prefix) - 3 - len(who_shown) - 3 - len(when_part)
+                if room_for_sid >= 5:
+                    short_sid = short_session(msg.session, max_len=min(13, room_for_sid))
         head = Text()
-        head.append(f"{GLYPHS['external']} {agent_lbl}", style=acc_s)
+        head.append(fixed_prefix, style=acc_s)
         head.append(f" · {who_shown}", style=acc_s)
         if short_sid:
             head.append(f" · {short_sid}", style=muted_s)
-        head.append(f" · {msg.when}", style=muted_s)
+        head.append(when_part, style=muted_s)
         return head
 
     return build_card(

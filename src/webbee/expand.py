@@ -100,7 +100,7 @@ def _fmt_step_meta(tool: str, duration_ms, cost_cr, lang: str, clean) -> str:
         parts.append(_fmt_step_duration(duration_ms, lang))
     if cost_cr is not None:
         try:
-            parts.append(f"{float(cost_cr):.2f} cr")
+            parts.append(i18n.t("footer_credits", lang=lang, credits=f"{float(cost_cr):.2f}"))
         except (TypeError, ValueError):
             pass
     return " · ".join(p for p in parts if p)
