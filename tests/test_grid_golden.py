@@ -791,3 +791,148 @@ def test_commit4_step_render_methods_declare_valid_block_kinds():
         kinds = getattr(fn, "_block_kinds", ())
         assert "step" in kinds, f"RichSink.{method_name} missing @renders_block('step')"
         assert set(kinds) <= set(BLOCK_KINDS)
+
+
+# ── Commit 5: interactive question blocks (consent / yes-no / payment / login) ─
+
+
+_EN_INTERACTIVE_LEAKS_IN_RU = (
+    "Approval needed",
+    "Confirm",
+    "Paid action",
+    "Sign in",
+    "Approve it in your browser",
+    "you weren't charged",
+    "Open this URL",
+    "waiting for authorization",
+    "do it",
+    "skip it",
+    "stay as-is",
+)
+
+
+@pytest.mark.parametrize("width", [60, 80, 120])
+@pytest.mark.parametrize("lang", ["ru", "en"])
+@pytest.mark.parametrize("mode", ["truecolor", "ansi16", "none"])
+def test_interactive_question_blocks_widths_modes_and_single_language(width: int, lang: str, mode: str):
+    import asyncio
+
+    buf = io.StringIO()
+    con = Console(
+        file=buf,
+        width=width,
+        force_terminal=(mode != "none"),
+        no_color=(mode == "none"),
+        color_system=None if mode == "none" else ("standard" if mode == "ansi16" else "truecolor"),
+        highlight=False,
+    )
+    sink = RichSink(
+        console=con,
+        live_enabled=False,
+        input_fn=lambda p: "y",
+        clock=lambda: 0.0,
+        lang=lang,
+        time_fn=lambda: "14:46:22",
+    )
+
+    reply = asyncio.run(sink.ask_consent("notes", "delete_note", {"title": "Q3 budget"}))
+    assert reply == "y"
+    yn = asyncio.run(sink.ask_yes_no("Switch to autopilot?"))
+    assert yn is True
+    sink.panel_release("https://panel.imperal.io/pay/42", "Domain renewal: $12.00")
+    sink.login_prompt("WDBK-7Q3M", "https://panel.imperal.io/device")
+
+    raw = buf.getvalue()
+    plain_lines = _assert_grid_geometry(raw, width, no_color=(mode == "none"))
+    joined = "\n".join(plain_lines)
+
+    for banned in ("🔐", "💳", "🐝", "→", "╭", "╰"):
+        assert banned not in joined, f"banned glyph {banned!r} in interactive question block"
+
+    assert "notes·delete_note" in joined
+    assert "Q3 budget" in joined
+    assert "https://panel.imperal.io/pay/42" in joined
+    assert "WDBK-7Q3M" in joined
+    assert "https://panel.imperal.io/device" in joined
+
+    rule_lines = [ln for ln in plain_lines if ln.startswith("  ─ ")]
+    # 4 blocks * (header + footer) = 8 exact-width borderless rules
+    assert len(rule_lines) == 8
+
+    # Header glyphs: ! (confirm), ? (yes_no), $ (billing), ? (login)
+    assert f"  ─ {GLYPHS['confirm']} " in joined
+    assert f"  ─ {GLYPHS['billing']} " in joined
+    assert f"  ─ {GLYPHS['question']} " in joined
+
+    if lang == "ru":
+        assert "Нужно подтверждение" in joined
+        assert "Подтверди" in joined
+        assert "Платное действие" in joined
+        assert "Вход в аккаунт" in joined
+        for leak in _EN_INTERACTIVE_LEAKS_IN_RU:
+            assert leak not in joined, f"English leak {leak!r} in ru interactive blocks"
+    else:
+        assert "Approval needed" in joined
+        assert "Confirm" in joined
+        assert "Paid action" in joined
+        assert "Sign in" in joined
+        assert not _CYRILLIC_RE.search(joined), f"Cyrillic leak in en interactive blocks: {joined}"
+
+    if mode != "none":
+        # Question blocks use warning accent/border, never brand violet (#8b5cf6)
+        assert "\x1b[" in raw
+        if mode == "truecolor":
+            assert "139;92;246" not in raw  # brand violet must not bleed into warning question blocks
+
+
+def test_panel_release_and_login_prompt_are_header_copyable_and_reflow(monkeypatch):
+    import webbee.clipboard as cb
+
+    pane = OutputPane(width=80)
+    sink = RichSink(
+        console=pane.console,
+        live_enabled=False,
+        on_output=pane.notify,
+        lang="ru",
+        time_fn=lambda: "14:46:22",
+    )
+    sink.panel_release("https://panel.imperal.io/pay/99", "Списание $5")
+    sink.login_prompt("ABCD-1234", "https://panel.imperal.io/device")
+
+    copied: list[str] = []
+    monkeypatch.setattr(cb, "copy_to_clipboard", lambda t: copied.append(t) or "copied")
+
+    rows = [_strip_ansi(ln) for ln in pane._all_lines()]
+    pay_row = next(i for i, ln in enumerate(rows) if "Платное действие" in ln)
+    login_row = next(i for i, ln in enumerate(rows) if "Вход в аккаунт" in ln)
+
+    assert pane.toggle_at(pay_row)
+    assert copied[-1] == "https://panel.imperal.io/pay/99"
+    assert pane.toggle_at(login_row)
+    assert copied[-1] == "https://panel.imperal.io/device\nABCD-1234"
+
+    # Reflow across 60 / 120 keeps borderless exact-width rules and zero │
+    for w in (60, 120):
+        pane.reflow(w)
+        plain = [_strip_ansi(ln).rstrip() for ln in pane._all_lines()]
+        assert all("│" not in ln for ln in plain)
+        assert all(cell_len(ln) <= w for ln in plain)
+        headers = [ln for ln in plain if ln.startswith("  ─ ")]
+        assert len(headers) == 4
+        for h in headers:
+            assert cell_len(h) == w
+
+
+def test_commit5_interactive_methods_declare_question_block_and_render_has_no_panel():
+    import inspect
+    import webbee.render as render_mod
+
+    for method_name in ("ask_consent", "ask_yes_no", "panel_release", "login_prompt"):
+        fn = getattr(RichSink, method_name)
+        kinds = getattr(fn, "_block_kinds", ())
+        assert "question" in kinds, f"RichSink.{method_name} missing @renders_block('question')"
+        assert set(kinds) <= set(BLOCK_KINDS)
+
+    src = inspect.getsource(render_mod)
+    assert "from rich.panel import Panel" not in src
+    assert "Panel(" not in src

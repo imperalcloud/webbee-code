@@ -326,9 +326,11 @@ def test_consent_is_a_bordered_card_with_inline_instructions():
                  input_fn=lambda p: "yes", clock=lambda: 0.0)
     asyncio.run(s.ask_consent("notes", "delete_note", {"title": "Q3 budget"}))
     out = console.export_text()
-    # a real Panel border, not a bare printed line
-    assert "\u256d" in out or "\u2500" in out   # rounded-corner or horizontal rule glyph
-    assert "approve?" in out
+    # borderless unified question block: horizontal rule, zero vertical │, 1-cell ! glyph
+    assert "\u2500" in out
+    assert "│" not in out and "🔐" not in out
+    assert "! Approval needed" in out
+    assert "approve" in out.lower()
     # the how-to-answer instructions are IN the card, not somewhere else
     assert "yes" in out and "no" in out
     assert "do it" in out and "skip it" in out

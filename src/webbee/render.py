@@ -6,7 +6,6 @@ from rich.align import Align
 from rich.console import Console, Group
 from rich.markdown import Markdown
 from rich.padding import Padding
-from rich.panel import Panel
 from rich.text import Text
 
 from webbee.banner_art import WEBBEE_CODE
@@ -16,6 +15,7 @@ from webbee.pricing_constants import estimate_action_cost
 from webbee.ui_tokens import (
     BODY_INDENT,
     GLYPHS,
+    GridBlock,
     GridFooter,
     GridHeader,
     format_credits,
@@ -1239,6 +1239,7 @@ class RichSink:
         line -- nothing to expand there, same as clicking blank space)."""
         return self._step_records.get(record_idx)
 
+    @renders_block("question")
     async def ask_consent(self, app_id: str, tool: str, args: dict) -> str:
         """Ask for consent and return the user's RAW reply (trimmed only) —
         NEVER interpret (the kernel decides, ICNLI). When the dock is running
@@ -1246,36 +1247,39 @@ class RichSink:
         blocking input on the event loop); otherwise fall back to the injected
         sync reader (tests / non-tty).
 
-        webbee-code-consent-card-v1: this used to be one dim, easy-to-miss
-        line in the feed plus a SEPARATE hint buried in the toolbar below --
-        several users said it wasn't obvious what was even being asked, let
-        alone how to answer it. Now it's a bordered card printed RIGHT IN
-        THE CONVERSATION, at the moment it's asked -- same proven Panel this
-        module already uses for the billing/login prompts, so it reflows to
-        whatever width the terminal actually has (phone SSH client, a narrow
-        tmux pane, a full-width window -- all get a readable card, not a
-        clipped line). The question AND the "how to answer" instructions
-        live in the SAME box, so there's nothing to hunt for elsewhere on
-        screen. The protocol contract is unchanged: still a bare raw string
-        relayed verbatim for the kernel to interpret (ICNLI, safe-by-default)."""
+        Rendered on the unified borderless ``question`` block (warning role,
+        ``!`` 1-cell glyph, zero vertical ``│``) so the request stands out on
+        both dark and light terminals and copies cleanly."""
+        lang = self._ui_lang()
         label = _clean(f"{app_id}·{tool}" if app_id else tool)
         sal = _clean(_salient_arg(args))[:500]
+        s_info = style_for("info_bold", console=self.console)
+        s_text = style_for("text", console=self.console)
+        s_ok = style_for("success", console=self.console)
+        s_fail = style_for("danger", console=self.console)
+        s_muted = style_for("muted", console=self.console)
+
         body = Text()
-        body.append(label, style=f"bold {_ACCENT}")
+        body.append(label, style=s_info)
         if sal:
-            body.append("\n" + sal, style="white")
+            body.append("\n" + sal, style=s_text)
         body.append("\n\n")
-        body.append("y", style="bold green")
-        body.append(" / ", style="dim")
-        body.append("yes", style="bold green")
-        body.append("  →  do it     ", style="dim")
-        body.append("n", style="bold red")
-        body.append(" / ", style="dim")
-        body.append("no", style="bold red")
-        body.append("  →  skip it\n", style="dim")
-        body.append("or just type your own reply in any language — Enter to send", style="dim")
-        self.console.print(_pad(Panel(body, title="🔐 wants to do this — approve?",
-                                      border_style=_BEE)))
+        body.append(i18n.t("consent_yes_keys", lang=lang), style=s_ok)
+        body.append(f"  ->  {i18n.t('consent_do_it', lang=lang)}     ", style=s_muted)
+        body.append(i18n.t("consent_no_keys", lang=lang), style=s_fail)
+        body.append(f"  ->  {i18n.t('consent_skip_it', lang=lang)}\n", style=s_muted)
+        body.append(i18n.t("consent_freeform", lang=lang), style=s_muted)
+
+        self.console.print(
+            GridBlock(
+                block_kind="question",
+                title=i18n.t("consent_title", lang=lang),
+                glyph_key="confirm",
+                meta=self._wall_hms(),
+                body=body,
+                footer=i18n.t("consent_hint", lang=lang),
+            )
+        )
         fut = self._arm_consent(label, sal)
         if fut is None:                       # non-tty / no running app
             try:
@@ -1291,10 +1295,12 @@ class RichSink:
         self._consent = None
         self._consent_summary = ""
         raw = (raw or "").strip()
-        self.console.print(Text("  ↳ " + raw, style="dim"))   # quiet echo of the reply
+        echo = _clean(raw) if raw else i18n.t("consent_no_reply", lang=lang)
+        self.console.print(Text(f"  {GLYPHS['thought']} {echo}", style=s_muted))
         self._nudge()
         return raw
 
+    @renders_block("question")
     async def ask_yes_no(self, question: str, timeout: float = 60.0) -> bool:
         """Terminal-LOCAL one-tap confirm for a remotely-requested privilege
         upgrade (the autopilot safe-asymmetry): print the question and arm
@@ -1302,29 +1308,31 @@ class RichSink:
         Enter handler routes the raw reply here; the toolbar flips to the
         reply state). STRICT gate — True only on an explicit local yes
         (y/yes); n, an empty reply, no dock, a prompt error or the timeout
-        all return False, so the caller keeps the current mode. This is a
-        LOCAL policy decision, not a kernel consent, so the reply is
-        interpreted here rather than relayed (ICNLI raw-relay applies to
-        kernel consents only).
+        all return False, so the caller keeps the current mode."""
+        lang = self._ui_lang()
+        s_warn = style_for("warning", console=self.console)
+        s_ok = style_for("success", console=self.console)
+        s_fail = style_for("danger", console=self.console)
+        s_muted = style_for("muted", console=self.console)
 
-        webbee-code-consent-card-v1: same bordered-card treatment as
-        ask_consent -- a bare "⚠ ..." line was just as easy to miss as the
-        old one-line kernel consent was. The card reflows to the terminal's
-        real width on any device, and states the y/n instructions right
-        where the question is instead of leaving them implicit."""
         body = Text()
-        body.append(_clean(question), style=f"bold {_BEE}")
+        body.append(_clean(question), style=s_warn)
         body.append("\n\n")
-        body.append("y", style="bold green")
-        body.append(" / ", style="dim")
-        body.append("yes", style="bold green")
-        body.append("  →  allow     ", style="dim")
-        body.append("n", style="bold red")
-        body.append(" / ", style="dim")
-        body.append("no", style="bold red")
-        body.append("  →  stay as-is (default)", style="dim")
-        self.console.print(_pad(Panel(body, title="⚠ another surface is asking",
-                                      border_style=_BEE)))
+        body.append(i18n.t("consent_yes_keys", lang=lang), style=s_ok)
+        body.append(f"  ->  {i18n.t('yes_no_allow', lang=lang)}     ", style=s_muted)
+        body.append(i18n.t("consent_no_keys", lang=lang), style=s_fail)
+        body.append(f"  ->  {i18n.t('yes_no_stay', lang=lang)}", style=s_muted)
+
+        self.console.print(
+            GridBlock(
+                block_kind="question",
+                title=i18n.t("yes_no_title", lang=lang),
+                glyph_key="question",
+                meta=self._wall_hms(),
+                body=body,
+                footer=i18n.t("yes_no_hint", lang=lang),
+            )
+        )
         fut = self._arm_consent(question, question)
         try:
             if fut is None:                    # non-tty / no dock → sync reader
@@ -1338,33 +1346,74 @@ class RichSink:
             self._consent = None
             self._consent_summary = ""
         raw = (raw or "").strip().lower()
-        self.console.print(Text("  ↳ " + (raw or "(no reply)"), style="dim"))
+        echo = _clean(raw) if raw else i18n.t("consent_no_reply", lang=lang)
+        self.console.print(Text(f"  {GLYPHS['thought']} {echo}", style=s_muted))
         self._nudge()
         return raw in ("y", "yes")
 
+    @renders_block("question")
     def panel_release(self, panel_url: str, summary: str) -> None:
-        body = Text.assemble(
-            (summary + "\n\n" if summary else "", "white"),
-            ("Approve it in your browser:\n", "white"),
-            (f"  {panel_url}\n", f"bold {_ACCENT}"),
-            ("Then ask again — you weren't charged.", "dim"),
+        from webbee.expand import HeaderCopyable
+
+        lang = self._ui_lang()
+        clean_summary = _clean(summary).strip()
+        clean_url = _clean(panel_url).strip()
+        s_text = style_for("text", console=self.console)
+        s_info = style_for("info_bold", console=self.console)
+        s_muted = style_for("muted", console=self.console)
+
+        body = Text()
+        if clean_summary:
+            body.append(clean_summary + "\n\n", style=s_text)
+        body.append(i18n.t("payment_open_browser", lang=lang) + "\n", style=s_text)
+        body.append(f"  {clean_url}\n", style=s_info)
+        body.append(i18n.t("payment_not_charged", lang=lang), style=s_muted)
+
+        blk = GridBlock(
+            block_kind="question",
+            title=i18n.t("payment_title", lang=lang),
+            glyph_key="billing",
+            meta=self._wall_hms(),
+            action=f"{GLYPHS['copy']} {i18n.t('copy', lang=lang)}",
+            action_narrow=GLYPHS["copy"],
+            body=body,
+            footer=i18n.t("payment_hint", lang=lang),
         )
-        self.console.print(_pad(Panel(body, title="💳 This costs money", border_style="magenta")))
+        self.console.print(HeaderCopyable(blk, clean_url or clean_summary))
         self._nudge()
 
+    @renders_block("question")
     def login_prompt(self, user_code: str, url: str) -> None:
         """Device-code sign-in: show the URL to open + the code to enter, as a
-        clear framed block. A bare print would be invisible in the full-screen
-        dock, so this renders into the feed; the terminal then polls silently
-        until you authorize in the browser."""
-        body = Text.assemble(
-            ("Open this URL in any browser (a phone is fine):\n", "white"),
-            (f"  {url}\n\n", f"bold {_ACCENT}"),
-            ("and enter this code:\n", "white"),
-            (f"  {user_code}\n\n", f"bold {_BEE}"),
-            ("Waiting for you to authorize…", "dim"),
+        borderless question block. The terminal then polls silently until you
+        authorize in the browser."""
+        from webbee.expand import HeaderCopyable
+
+        lang = self._ui_lang()
+        clean_url = _clean(url).strip()
+        clean_code = _clean(user_code).strip()
+        s_text = style_for("text", console=self.console)
+        s_info = style_for("info_bold", console=self.console)
+        s_warn = style_for("warning", console=self.console)
+
+        body = Text()
+        body.append(i18n.t("login_open_browser", lang=lang) + "\n", style=s_text)
+        body.append(f"  {clean_url}\n\n", style=s_info)
+        body.append(i18n.t("login_enter_code", lang=lang) + "\n", style=s_text)
+        body.append(f"  {clean_code}", style=s_warn)
+
+        blk = GridBlock(
+            block_kind="question",
+            title=i18n.t("login_title", lang=lang),
+            glyph_key="question",
+            meta=self._wall_hms(),
+            action=f"{GLYPHS['copy']} {i18n.t('copy', lang=lang)}",
+            action_narrow=GLYPHS["copy"],
+            body=body,
+            footer_trailing=i18n.t("login_waiting", lang=lang),
         )
-        self.console.print(_pad(Panel(body, title="🐝 Connect this terminal", border_style=_BEE)))
+        copy_payload = f"{clean_url}\n{clean_code}".strip()
+        self.console.print(HeaderCopyable(blk, copy_payload))
         self._nudge()
 
     def sessions_table(self, sessions) -> None:
