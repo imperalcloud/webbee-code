@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.7.36
+
+* Unified terminal grid (`terminal-grid-v2`): every transcript message now renders on one borderless 7-block grid
+  (`speech`, `question`, `error`, `step`, `external`, `job`, `kernel`) with zero vertical `│` box borders so drag-copy
+  always copies clean text.
+* Dual-contrast palette and color fallbacks: readable on both dark and light terminals (`brand` for Webbee speech,
+  `warning` reserved exclusively for items waiting on you), with automatic 16-color ANSI and `NO_COLOR` fallbacks and
+  strictly 1-cell-wide header glyphs that align cleanly at 60/80/120 columns.
+* Single-language UI (`i18n`, `en` / `ru`): all chrome labels resolve consistently from `WEBBEE_LANG` -> saved
+  preference -> account locale -> OS locale -> `en`, without mixing languages on one screen.
+* Live answer streaming (`answer_delta`): interim answer deltas stream into a transient tail in the output pane and
+  replace cleanly with the final block without duplication.
+* Step details & cost/time hygiene: per-step duration and credit cost move into the expandable `▸ details` view and
+  summarize in the turn footer; diffs, interactive consent/yes-no/payment cards, agent messages, background job cards,
+  and kernel `/facts` blocks (`final.kernel_notes`, `client_version`, `client_capabilities`) all share the same grid.
+* Browser & image vision upgrades: `view_image` fits images cleanly under the gateway/kernel size cap without broken
+  placeholders, and `inspect_page` adds section maps plus focused `region`/`selector` and multi-width full-page capture.
+
 ## 0.7.35
 
 * `/facts on|off`. The kernel's notes under an answer (what it checked and what it saw) are off by default and
