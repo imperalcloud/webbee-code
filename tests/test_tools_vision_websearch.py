@@ -50,6 +50,58 @@ def test_view_image_unshrinkable_oversize_states_plainly(tmp_path):
     assert "not attached" in res["content"]
 
 
+def test_view_image_native_vision_skips_read_native(tmp_path, monkeypatch):
+    import webbee.native_read as nr
+
+    called = []
+
+    def _boom(*args, **kwargs):
+        called.append((args, kwargs))
+        return {"ok": True, "content": "should not be fetched"}
+
+    monkeypatch.setattr(nr, "read_native", _boom)
+
+    ex = LocalToolExecutor(str(tmp_path), client_factory=lambda: MagicMock())
+    img_file = tmp_path / "sample.png"
+    png_bytes = (
+        b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06"
+        b"\x00\x00\x00\x1f\x15c4\x00\x00\x00\rIDATx\x9cc`\x00\x00\x00\x02\x00\x01H\xaf"
+        b"\xa4q\x00\x00\x00\x00IEND\xaeB`\x82"
+    )
+    img_file.write_bytes(png_bytes)
+
+    res = ex.run("view_image", {"path": "sample.png"})
+    assert res["ok"] is True
+    assert res.get("native_vision") is True
+    assert res.get("image_data") == base64.b64encode(png_bytes).decode("ascii")
+    assert called == []
+    assert "OCR / Text Context" not in res["content"]
+
+
+def test_view_image_unshrinkable_falls_back_to_read_native(tmp_path, monkeypatch):
+    from webbee import tools as T
+    import webbee.native_read as nr
+
+    called = []
+
+    def _fake_read_native(client_factory, p, rel):
+        called.append(rel)
+        return {"ok": True, "content": "extracted fallback text"}
+
+    monkeypatch.setattr(nr, "read_native", _fake_read_native)
+
+    ex = LocalToolExecutor(str(tmp_path), client_factory=lambda: MagicMock())
+    bad_big = tmp_path / "corrupt_big.png"
+    bad_big.write_bytes(b"not a real raster image" * (T.IMAGE_MAX_BYTES // 10))
+
+    res = ex.run("view_image", {"path": "corrupt_big.png"})
+    assert res["ok"] is True
+    assert res.get("native_vision") is False
+    assert "image_data" not in res
+    assert called == ["corrupt_big.png"]
+    assert "OCR / Text Context:\nextracted fallback text" in res["content"]
+
+
 def test_web_search_missing_query(tmp_path):
     ex = LocalToolExecutor(str(tmp_path))
     res = ex.run("web_search", {"query": ""})

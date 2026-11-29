@@ -697,6 +697,114 @@ class AgentSession:
         self.last_end = ""                  # how this turn ended, once the kernel says it
         _got_final = False                  # True once a terminal final/marathon_complete arrived
         _answer_turn_seq = None             # latest turn_seq seen on answer_delta frames
+        # Non-blocking tool dispatch: a slow local tool must never hold back SSE frame reads
+        # or ack posts for neighboring requests (2026-11-29 live: parallel view_image calls
+        # starved sibling acks past the kernel's 3x15s deadline). Read-tier tools run
+        # concurrently; write-tier tools still ack immediately and serialize on prior work.
+        in_flight: dict = {}                # req_id -> running tool Task
+        pending_reposts: dict = {}          # req_id -> duplicate-request repost count while in-flight
+        repost_tasks: set = set()           # background repost tasks for already-finished req_ids
+        last_write = None                   # latest in-flight write-tier Task (serialization barrier)
+        _sw_active: dict = {}               # sid -> active watchdog status label
+        _killed_running = False             # H3: call _cancel_running(executor) once on cancel
+
+        def _sw_set(key: str, label: str) -> None:
+            if label:
+                _sw_active[key] = label
+            else:
+                _sw_active.pop(key, None)
+            _sw.mark(next(iter(_sw_active.values()), ""))
+
+        async def _repost_cached(cached_out: dict, tool_name: str) -> None:
+            nonlocal _last_own, _quiet_noted
+            await self._post_result(client, session_id, cached_out, sink=sink, tool=tool_name)
+            _last_own, _quiet_noted = loop.time(), False
+
+        async def _run_tool_req(req_frame: dict, req_tag: str, wait_on: tuple) -> None:
+            nonlocal _last_own, _quiet_noted, _killed_running
+            req_rid = req_frame.get("req_id")
+            req_sid = str(req_rid or "")
+            req_tool = str(req_frame.get("tool", "") or "")
+            try:
+                if req_frame.get("ack"):
+                    # Acknowledge immediately before waiting on any barrier or running the tool.
+                    await self._post_ack(client, session_id, req_rid)
+                for dep in wait_on:
+                    if dep is not None and not dep.done():
+                        await dep
+                stored = await asyncio.to_thread(store.get, req_rid, req_tool)
+                if stored is not None:
+                    # H6: ran before this client restarted (or was killed mid-run) -- never run twice.
+                    req_out = stored
+                    _remember(seen, req_rid, req_out)
+                    _note = getattr(sink, "note", None)
+                    if _note is not None:
+                        try:
+                            _note(f"↺ {req_tool} already ran before the reconnect — its result is sent again, "
+                                  "not run twice")
+                        except Exception:
+                            pass
+                else:
+                    # UI rendering is guarded so it can never block the result POST below.
+                    if _first_time(req_sid, started):
+                        try:
+                            sink.tool_start(req_tag + req_frame.get("tool", ""), req_frame.get("args", {}))
+                        except Exception:
+                            pass
+                    if req_tool in _WRITE_TIER:
+                        await asyncio.to_thread(store.mark_started, req_rid, req_tool)
+                    _sw_set(req_sid, f"tool {req_tool}")
+                    try:
+                        req_out = await asyncio.to_thread(handle_tool_request, req_frame, executor)
+                    except asyncio.CancelledError:
+                        # H3: Esc cancels this await, not the worker thread --
+                        # kill the command it runs, then let the cancel through.
+                        if not _killed_running:
+                            _killed_running = True
+                            _cancel_running(executor)
+                        raise
+                    finally:
+                        _sw_set(req_sid, "")
+                    req_out = _cap_result(req_out)
+                    # H6: written BEFORE the post -- a crash after this line re-sends instead of re-running.
+                    await asyncio.to_thread(store.put, req_rid, req_tool, req_out)
+                    res = req_out["result"]
+                    if _first_time(req_sid, finished):
+                        try:
+                            show_tool_result(sink, req_tag + req_frame.get("tool", ""), bool(res.get("ok")),
+                                             _summary(res), req_frame.get("args", {}), res)
+                            _diff = res.get("diff") if isinstance(res, dict) else ""
+                            if _diff:
+                                _td = getattr(sink, "tool_diff", None)
+                                if _td is not None:
+                                    _td(req_frame.get("tool", ""), _diff)
+                            self.steps.append({"step_id": req_sid,
+                                               "label": req_frame.get("tool", ""),
+                                               "ok": bool(res.get("ok"))})
+                        except Exception:
+                            pass
+                    _remember(seen, req_rid, req_out)
+                _sw_set(req_sid, f"post the result of {req_tool}")
+                try:
+                    await self._post_result(client, session_id, req_out, sink=sink, tool=req_tool)
+                    while pending_reposts.get(req_rid, 0) > 0:
+                        pending_reposts[req_rid] -= 1
+                        await self._post_result(client, session_id, req_out, sink=sink, tool=req_tool)
+                finally:
+                    _sw_set(req_sid, "")
+                _last_own, _quiet_noted = loop.time(), False
+            finally:
+                pending_reposts.pop(req_rid, None)
+                if in_flight.get(req_rid) is asyncio.current_task():
+                    in_flight.pop(req_rid, None)
+
+        async def _drain_tools() -> None:
+            while in_flight or repost_tasks:
+                batch = list(in_flight.values()) + list(repost_tasks)
+                if not batch:
+                    break
+                await asyncio.gather(*batch)
+
         try:
             while True:
                 if carry_frame is not None:
@@ -711,6 +819,10 @@ class AgentSession:
                     bound = _KERNEL_QUIET_END_S if _quiet_noted else _KERNEL_QUIET_NOTE_S
                     done, _ = await asyncio.wait({carry_task}, timeout=max(0.0, bound - quiet))
                     if not done:
+                        if in_flight or repost_tasks:
+                            # Local tools are actively running; the kernel is waiting on us, not silent.
+                            _last_own, _quiet_noted = loop.time(), False
+                            continue
                         quiet = loop.time() - _last_own
                         if quiet >= _KERNEL_QUIET_END_S:
                             _note = getattr(sink, "note", None)
@@ -765,32 +877,19 @@ class AgentSession:
 
                 if ftype == "tool_request":
                     rid = frame.get("req_id")
-                    sid = str(rid or "")
                     tool = str(frame.get("tool", "") or "")
-                    if frame.get("ack") and rid not in seen:
-                        # the kernel asks whether this terminal TOOK the request: said before anything is run
-                        await self._post_ack(client, session_id, rid)
-                    stored = None if rid in seen else await asyncio.to_thread(store.get, rid, tool)
-                    if rid in seen:
+                    if rid in in_flight:
+                        # Already taken and running: never ack or execute twice; repost once ready.
+                        pending_reposts[rid] = pending_reposts.get(rid, 0) + 1
+                    elif rid in seen:
                         seen.move_to_end(rid)
-                        out = seen[rid]
-                    elif stored is not None:
-                        # H6: ran before this client restarted (or was killed
-                        # mid-run) -- the kernel re-sent it on reconnect; never
-                        # run it twice.
-                        out = stored
-                        _remember(seen, rid, out)
-                        _note = getattr(sink, "note", None)
-                        if _note is not None:
-                            try:
-                                _note(f"↺ {tool} already ran before the reconnect — its result is sent again, "
-                                      "not run twice")
-                            except Exception:
-                                pass
+                        _rt = asyncio.create_task(_repost_cached(seen[rid], tool))
+                        repost_tasks.add(_rt)
+                        _rt.add_done_callback(repost_tasks.discard)
                     elif self.mode == "plan" and tool not in PLAN_SAFE_TOOLS:
-                        # M3: plan mode is read-only on THIS side too -- the
-                        # kernel's consent gate is the first wall, this is the
-                        # second (a tool_request is otherwise run unconditionally).
+                        # M3: plan mode is read-only on THIS side too -- refuse inline without running.
+                        if frame.get("ack"):
+                            await self._post_ack(client, session_id, rid)
                         out = {"req_id": rid, "result": {
                             "ok": False,
                             "content": f"plan mode: {tool} changes files/runs commands -- not run"}}
@@ -801,61 +900,20 @@ class AgentSession:
                             except Exception:
                                 pass
                         _remember(seen, rid, out)
-                    else:
-                        # UI rendering is guarded so it can never block the
-                        # result POST below (an unposted result hangs the kernel
-                        # dispatch and freezes the dock).
-                        if _first_time(sid, started):
-                            try:
-                                sink.tool_start(_tag + frame.get("tool", ""), frame.get("args", {}))
-                            except Exception:
-                                pass
-                        if tool in _WRITE_TIER:
-                            await asyncio.to_thread(store.mark_started, rid, tool)
-                        _sw.mark(f"tool {tool}")
-                        try:
-                            out = await asyncio.to_thread(handle_tool_request, frame, executor)
-                        except asyncio.CancelledError:
-                            # H3: Esc cancels this await, not the worker thread --
-                            # kill the command it runs, then let the cancel through.
-                            _cancel_running(executor)
-                            raise
-                        finally:
-                            _sw.mark("")
-                        out = _cap_result(out)
-                        # H6: written BEFORE the post -- a crash after this line
-                        # re-sends the result instead of running the tool again.
-                        await asyncio.to_thread(store.put, rid, tool, out)
-                        res = out["result"]
-                        if _first_time(sid, finished):
-                            try:
-                                show_tool_result(sink, _tag + frame.get("tool", ""), bool(res.get("ok")),
-                                                 _summary(res), frame.get("args", {}), res)
-                                # 0.3.40 (I-STREAM-STEP-DIFF): local write_file/
-                                # edit_file/multi_edit hand back a unified diff
-                                # of what actually changed on disk -- shown
-                                # right after the result line via an OPTIONAL
-                                # sink hook (getattr-guarded like `thinking`/
-                                # `reconnecting` above: a plain/older sink that
-                                # doesn't implement it just skips the extra
-                                # detail, never breaks).
-                                _diff = res.get("diff") if isinstance(res, dict) else ""
-                                if _diff:
-                                    _td = getattr(sink, "tool_diff", None)
-                                    if _td is not None:
-                                        _td(frame.get("tool", ""), _diff)
-                                self.steps.append({"step_id": sid,
-                                                   "label": frame.get("tool", ""),
-                                                   "ok": bool(res.get("ok"))})
-                            except Exception:
-                                pass
-                        _remember(seen, rid, out)
-                    _sw.mark(f"post the result of {tool}")
-                    try:
                         await self._post_result(client, session_id, out, sink=sink, tool=tool)
-                    finally:
-                        _sw.mark("")
-                    _last_own, _quiet_noted = loop.time(), False
+                        _last_own, _quiet_noted = loop.time(), False
+                    else:
+                        _is_write = tool in _WRITE_TIER
+                        if _is_write:
+                            _wait_on = tuple(t for t in in_flight.values() if not t.done())
+                        elif last_write is not None and not last_write.done():
+                            _wait_on = (last_write,)
+                        else:
+                            _wait_on = ()
+                        _task = asyncio.create_task(_run_tool_req(frame, _tag, _wait_on))
+                        in_flight[rid] = _task
+                        if _is_write:
+                            last_write = _task
 
                 elif ftype == "confirm_request":
                     rid = frame.get("req_id")
@@ -1058,6 +1116,7 @@ class AgentSession:
                         _note = getattr(sink, "note", None)
                         if _facts and _note is not None:
                             _note("\n".join(["⏸ The work waits on you. What the kernel holds:", *_facts]))
+                    await _drain_tools()
                     _got_final = True
                     return frame.get("text", "")
 
@@ -1136,10 +1195,21 @@ class AgentSession:
                         if isinstance(_raw_kn, list)
                         else [],
                     )
+                    await _drain_tools()
                     _got_final = True
                     _text = frame.get("text", "")
                     return _tag + _text if _text else ""
         finally:
+            # H3: cancel any still-running tool tasks and await their cancel handlers (which kill running commands).
+            _active_tools = [t for t in in_flight.values() if not t.done()]
+            _active_reposts = [t for t in repost_tasks if not t.done()]
+            for _t in _active_tools:
+                _t.cancel()
+            for _t in _active_reposts:
+                _t.cancel()
+            if _active_tools or _active_reposts:
+                await asyncio.gather(*_active_tools, *_active_reposts, return_exceptions=True)
+            _sw.mark("")
             # Never leak a pulled-ahead __anext__ past the loop (e.g. an
             # exit while a consent race's carry is still pending).
             if not _got_final:

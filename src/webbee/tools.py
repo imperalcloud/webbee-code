@@ -1516,7 +1516,9 @@ class LocalToolExecutor:
         head = f"⟦ {rel} · {human_size(size)} · {mime or 'image'}{shrunk} ⟧"
 
         fallback_text = ""
-        if self.client_factory is not None:
+        # Only fall back to remote OCR/text extraction when the image itself could not be attached.
+        # When image_data is already sent natively, calling read_native adds 20-60s of redundant cloud I/O.
+        if not attach_image and self.client_factory is not None:
             try:
                 from webbee.native_read import read_native
                 res = read_native(self.client_factory, p, rel)
