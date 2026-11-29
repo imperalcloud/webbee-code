@@ -253,6 +253,36 @@ def _show_remote_line(sink, surface: str, text: str, iid: str = "") -> None:
     sink.foreign_turn(surface, "user", text)
 
 
+def _say_job(slot: SessionSlot, raw_text: str = "", **kw) -> None:
+    """Render a background job notice into `slot` using the unified card.
+    Falls back cleanly for minimal sinks or sink-less slots (Home)."""
+    fn = getattr(slot.sink, "job_notice", None) if slot.sink is not None else None
+    if fn is not None:
+        fn(raw_text, **kw)
+        return
+    console = getattr(slot.pane, "console", None) if slot.pane is not None else None
+    if console is not None:
+        from webbee import blocks
+        if kw.get("job_id") or kw.get("status") or (kw.get("body") and not raw_text):
+            card = blocks.job_card(
+                job_id=str(kw.get("job_id") or "job"),
+                title=str(kw.get("title") or ""),
+                status=str(kw.get("status") or "info"),
+                duration=str(kw.get("duration") or ""),
+                body=str(kw.get("body") or ""),
+                footer=str(kw.get("footer") or ""),
+                raw_copy=str(kw.get("raw_copy") or ""),
+            )
+        else:
+            card = blocks.job_card_from_text(str(raw_text or ""))
+        console.print(card)
+        notify = getattr(slot.pane, "notify", None)
+        if notify is not None:
+            notify()
+        return
+    _say(slot, "⚙ " + (raw_text or str(kw.get("title") or kw.get("job_id") or "job")))
+
+
 def _say(slot: SessionSlot, msg: str) -> None:
     """Reply into `slot`'s own surface regardless of whether it has a live
     sink -- a REAL session slot's `sink.note(msg)`, unchanged; a sink-less
@@ -1352,7 +1382,7 @@ async def run_repl(cfg, mode: str = "default", *, once: bool = False, sink=None,
                 _say(slot, await _jobs_text(slot))
                 return "continue"
             if res.action == "job":
-                _say(slot, await _job_text(slot, res.arg))
+                await _show_job(slot, res.arg)
                 return "continue"
             if res.action == "background":
                 await _to_background(slot)
@@ -1690,12 +1720,60 @@ async def run_repl(cfg, mode: str = "default", *, once: bool = False, sink=None,
         return (jobs.line_of(job, got) + "\n" + (tail if tail else "(no output yet)")
                 + f"\nlog: {job['path']}/log")
 
+    async def _show_job(slot: SessionSlot, arg: str) -> None:
+        """`/job N [cancel]`: render a job's status/duration/output as a unified
+        card (folding long logs), or run `/job N cancel` / usage notes."""
+        from webbee import jobs
+        from webbee.blocks import format_duration
+        if not jobs.supported():
+            _say(slot, "Background jobs are not available on this system.")
+            return
+        parts = arg.split()
+        sid = await _slot_session_id(slot)
+        job = await asyncio.to_thread(jobs.find, sid, parts[0]) if sid and parts else None
+        if job is None:
+            _say(slot, f"No job {parts[0] if parts else ''} in this session (see /jobs).")
+            return
+        if len(parts) > 1 and parts[1] == "cancel":
+            sent, _said = await asyncio.to_thread(jobs.cancel, sid, job["n"])
+            if sent:
+                _say_job(slot, job_id=job["id"], title=job.get("title") or job.get("command") or "",
+                         status="cancelling",
+                         body="Sent stop signal — Webbee will be notified once it ends.",
+                         footer=f"log: {job['path']}/log")
+            else:
+                _say(slot, f"{job['id']} was not ended: it is not running (see /job {job['n']}).")
+            return
+        if len(parts) > 1:
+            _say(slot, f"Usage: /job {job['n']}  or  /job {job['n']} cancel")
+            return
+        got = await asyncio.to_thread(jobs.state_of, sid, job["n"])
+        tail = (await asyncio.to_thread(jobs.log_tail, job["path"])).rstrip()
+        state = str(got.get("state") or "unknown")
+        code = got.get("exit_code")
+        status = f"{state} (exit {code})" if code is not None and state in ("done", "failed") else state
+        started = float(job.get("started") or 0.0)
+        end_ts = float(job.get("reported_at") or 0.0) if state != "running" else 0.0
+        dur = format_duration((end_ts or time.time()) - started) if started > 0 else ""
+        _say_job(
+            slot,
+            job_id=job["id"],
+            title=job.get("title") or job.get("command") or "",
+            status=status,
+            duration=dur,
+            body=tail,
+            footer=f"log: {job['path']}/log",
+        )
+
     async def _to_background(slot: SessionSlot) -> None:
         """Ctrl+Z / `/bg`: what this tab's turn is waiting for goes to the background."""
         fn = getattr(slot.agent, "background_running", None)
         said = (await fn()) if fn is not None else []
-        for line in said or ["Nothing is running in front: there is no command to send to the background."]:
-            _say(slot, "⚙ " + line)
+        if not said:
+            _say(slot, "⚙ Nothing is running in front: there is no command to send to the background.")
+            return
+        for line in said:
+            _say_job(slot, line)
 
     def _waited_s(slot: SessionSlot) -> float:
         """How long the oldest command this tab's turn waits for has run; 0 when it waits for none."""
@@ -1727,15 +1805,33 @@ async def run_repl(cfg, mode: str = "default", *, once: bool = False, sink=None,
 
     def _spawn_slot_jobwatch(slot: SessionSlot) -> None:
         """One watch per session slot over its jobs on this machine (webbee.jobwatch): it tells the kernel what
-        each job's poll line prints, and shows the job's line when the kernel took its end. In `slot.bg_tasks`,
+        each job's poll line prints, and shows the job's unified card when the kernel took its end. In `slot.bg_tasks`,
         so the slot's own teardown cancels it."""
         from webbee import jobwatch
+        from webbee.blocks import format_duration
         if not hasattr(slot.agent, "report_job"):
             return
+
+        def _on_job_event(ev: dict) -> None:
+            state = str(ev.get("state") or "done")
+            code = ev.get("exit_code")
+            status = f"{state} (exit {code})" if code is not None and state in ("done", "failed") else state
+            dur = format_duration(ev.get("duration_s") or 0.0)
+            _say_job(
+                slot,
+                job_id=str(ev.get("job_id") or "job"),
+                title=str(ev.get("title") or ev.get("command") or ""),
+                status=status,
+                duration=dur,
+                body=str(ev.get("tail") or "").rstrip(),
+                footer=f"log: {ev['log']}" if ev.get("log") else "",
+                raw_copy=str(ev.get("tail") or ev.get("line") or "").rstrip(),
+            )
+
         slot.bg_tasks.append(asyncio.ensure_future(jobwatch.watch(
             session_id=lambda: _slot_session_id(slot),
             post=lambda sid, n, out: slot.agent.report_job(sid, n, out),
-            on_line=lambda text: _say(slot, "⚙ " + text),
+            on_event=_on_job_event,
             on_count=lambda n: setattr(slot, "jobs_running", int(n)),
             on_rows=lambda rows: _show_jobs(slot, rows))))
 

@@ -579,63 +579,90 @@ class RichSink:
                                     "iid": iid})
         self._nudge()
 
-    def agent_message(self, text: str, iid: str = "", whole: str = "", who: str = "") -> None:
-        """Another agent's message landed in the RUNNING session (a kernel
-        `task_queued` frame with origin `agent`): it stays in the scrollback
-        -- the panel row leaves the moment the turn takes the
-        message (2026-10-30: the owner never saw Claude's follow-ups; a
-        Telegram steer showed, an agent's did not). Display-only; a frame
-        delivered twice (publish retry / SSE resume) prints once.
-        ``whole`` (2026-11-27): the message as it was written -- shown in full under a head line that names who
-        wrote and how long it is; a kernel that sends only the first words (``text``) is shown as before."""
+    def agent_message(self, text: str, iid: str = "", whole: str = "", who: str = "",
+                      session: str = "", when: str = "") -> None:
+        """Another agent's message landed in the session (either a running
+        `task_queued[origin=agent]` frame or an idle-steer pickup): rendered
+        through the unified ``webbee.blocks`` card (header with sender /
+        session / time, Markdown body, muted bottom disclaimer, ``Copyable``).
+        Kernel job end-facts arriving over the agent channel route through
+        ``job_card_from_text`` on the same unified card. Display-only; a frame
+        delivered twice (publish retry / SSE resume) prints once."""
         iid = str(iid or "")
         seen = self.__dict__.setdefault("_agent_seen", set())
         if iid and iid in seen:
             return
         if iid:
             seen.add(iid)
-        t_now = time.strftime("%H:%M:%S")
-        body = _clean(str(whole or "")).strip()
-        if not body:
-            self.console.print(_pad(Text.assemble(
-                (f"{t_now} ", "dim grey50"),
-                (AGENT_MARK + _clean(str(text or "")), f"bold {_BEE}"),
-            )))
+        from webbee import blocks
+        raw = str(whole or "") if whole else str(text or "")
+        if blocks.is_job_payload(raw, who=who):
+            card = blocks.job_card_from_text(raw)
         else:
-            name = _clean(str(who or "")).strip() or "agent"
-            block = Text.assemble((f"{t_now} ", "dim grey50"),
-                                  (f"{AGENT_MARK}{name} · {len(body)} chars", f"bold {_BEE}"))
-            for row in body.splitlines():
-                block.append(chr(10))
-                block.append("   │ ", style="dim grey50")
-                block.append(row)
-            self.console.print(_pad(block))
+            card = blocks.agent_card(
+                str(text or ""),
+                whole=str(whole or ""),
+                who=str(who or ""),
+                session=str(session or ""),
+                when=str(when or ""),
+                agent_mark=AGENT_MARK,
+            )
+        self.console.print(card)
         self._nudge()
 
-    def agent_sent(self, to: str, whole: str, ok: bool = True, note: str = "", iid: str = "") -> None:
-        """THIS session's agent wrote to another session (a kernel ``agent_message_sent`` frame; the owner,
-        2026-11-27: "I do not see in the terminal when Webbee herself sends a message and what is in it"): to
-        whom, the message as it was written, and what became of it -- the same block an incoming message gets,
-        with an arrow, and one more line when it was NOT sent, saying why. Display-only; a frame delivered twice
-        prints once."""
+    def agent_sent(self, to: str, whole: str, ok: bool = True, note: str = "",
+                   iid: str = "", when: str = "") -> None:
+        """THIS session's agent wrote to another session (a kernel
+        ``agent_message_sent`` frame): rendered through the same unified
+        ``webbee.blocks`` card (Markdown body, ``Copyable``, red footer on
+        delivery refusal). Display-only; a frame delivered twice prints once."""
         iid = str(iid or "")
         seen = self.__dict__.setdefault("_agent_seen", set())
         if iid and iid in seen:
             return
         if iid:
             seen.add(iid)
-        body = _clean(str(whole or "")).strip()
-        head = f"{AGENT_MARK}→ {_clean(str(to or '')).strip() or 'another session'} · {len(body)} chars"
-        block = Text.assemble((f"{time.strftime('%H:%M:%S')} ", "dim grey50"),
-                              (head + ("" if ok else " · NOT SENT"), f"bold {_BEE}" if ok else "bold red"))
-        for row in body.splitlines():
-            block.append(chr(10))
-            block.append("   │ ", style="dim grey50")
-            block.append(row)
-        if not ok and str(note or "").strip():
-            block.append(chr(10))
-            block.append("   └ " + _clean(str(note)).strip(), style="red")
-        self.console.print(_pad(block))
+        from webbee import blocks
+        card = blocks.agent_sent_card(
+            str(to or ""),
+            str(whole or ""),
+            ok=bool(ok),
+            note=str(note or ""),
+            when=str(when or ""),
+            agent_mark=AGENT_MARK,
+        )
+        self.console.print(card)
+        self._nudge()
+
+    def job_notice(self, raw_text: str = "", *, job_id: str = "", title: str = "",
+                   status: str = "", duration: str = "", body: str = "",
+                   footer: str = "", raw_copy: str = "", iid: str = "",
+                   fold_after: int = 12) -> None:
+        """A background job event (start, completion, or `/job N` output):
+        rendered through the SAME unified ``webbee.blocks`` card as agent
+        messages, with status/duration header, folded long output (showing how
+        many lines are hidden, click to expand), and ``Copyable`` click-copy."""
+        iid = str(iid or "")
+        seen = self.__dict__.setdefault("_job_seen", set())
+        if iid and iid in seen:
+            return
+        if iid:
+            seen.add(iid)
+        from webbee import blocks
+        if job_id or status or (body and not raw_text):
+            card = blocks.job_card(
+                job_id=job_id or "job",
+                title=title,
+                status=status or "info",
+                duration=duration,
+                body=body,
+                footer=footer,
+                raw_copy=raw_copy,
+                fold_after=fold_after,
+            )
+        else:
+            card = blocks.job_card_from_text(str(raw_text or ""), fold_after=fold_after)
+        self.console.print(card)
         self._nudge()
 
     def remote_dequeued(self, origin: str, iid: str) -> None:
@@ -675,9 +702,18 @@ class RichSink:
         """One tagged line for a turn that lives on ANOTHER surface (a
         Telegram/panel-steered turn on the shared stream, or a replayed prior
         turn). DISPLAY-ONLY: never touches _tools/tokens/_busy, so the
-        terminal's own turn accounting stays uncontaminated."""
+        terminal's own turn accounting stays uncontaminated. Agent messages and
+        kernel job end-facts (e.g. replayed from thread history) render through
+        the unified card instead of a raw single-line dump."""
+        raw = str(text or "")
+        clean_surf = _clean(surface)
+        if clean_surf == "agent" or raw.lstrip().startswith(
+            ("[MESSAGE FROM ANOTHER AGENT", "[A JOB OF THIS SESSION ENDED")
+        ):
+            self.agent_message(raw, whole=raw)
+            return
         who = "you" if role == "user" else "🐝 webbee"
-        surface = _clean(surface)
+        surface = clean_surf
         tag = "" if surface in ("", "terminal") else f" [{surface}]"
         t_now = time.strftime("%H:%M:%S")
         self.console.print(_pad(Text.assemble(

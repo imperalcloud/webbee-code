@@ -933,12 +933,62 @@ class AgentSession:
                     # panel row leaves as soon as the turn takes it
                     _say = getattr(sink, "agent_message", None)
                     if ftype == "task_queued" and _origin == "agent" and _say is not None:
+                        _msg_text = str(frame.get("text", "") or "")
+                        _msg_iid = str(frame.get("steer_iid", "") or "")
+                        _kw = {}
+                        if frame.get("whole"):
+                            _kw["whole"] = str(frame.get("whole") or "")
+                        if frame.get("who"):
+                            _kw["who"] = str(frame.get("who") or "")
+                        _sess = str(frame.get("session") or frame.get("conversation")
+                                    or frame.get("from_session") or "")
+                        if _sess:
+                            _kw["session"] = _sess
+                        _when = str(frame.get("when") or frame.get("at") or "")
+                        if _when:
+                            _kw["when"] = _when
                         try:
-                            if frame.get("whole"):     # a kernel that sends the message as it was written
-                                _say(str(frame.get("text", "") or ""), str(frame.get("steer_iid", "") or ""),
-                                     whole=str(frame.get("whole") or ""), who=str(frame.get("who") or ""))
+                            if _kw:
+                                try:
+                                    _say(_msg_text, _msg_iid, **_kw)
+                                except TypeError:
+                                    _say(_msg_text, _msg_iid)
                             else:
-                                _say(str(frame.get("text", "") or ""), str(frame.get("steer_iid", "") or ""))
+                                _say(_msg_text, _msg_iid)
+                        except Exception:
+                            pass
+                    elif ftype == "task_queued" and _origin == "job":
+                        _jnotice = getattr(sink, "job_notice", None)
+                        if _jnotice is not None:
+                            try:
+                                _jnotice(str(frame.get("whole") or frame.get("text") or ""),
+                                         iid=str(frame.get("steer_iid") or ""))
+                            except Exception:
+                                pass
+
+                elif ftype in ("job_started", "job_finished", "job_ended", "job_status"):
+                    _jnotice = getattr(sink, "job_notice", None)
+                    if _jnotice is not None:
+                        try:
+                            from webbee.blocks import format_duration
+                            _dur = str(frame.get("duration") or "")
+                            if not _dur and frame.get("duration_s") is not None:
+                                _dur = format_duration(frame.get("duration_s"))
+                            _status = str(frame.get("status") or frame.get("state") or "")
+                            if not _status:
+                                _status = "started" if ftype == "job_started" else "done"
+                            if frame.get("exit_code") is not None and "exit" not in _status:
+                                _status = f"{_status} (exit {frame.get('exit_code')})"
+                            _jnotice(
+                                str(frame.get("line") or frame.get("text") or ""),
+                                job_id=str(frame.get("job_id") or frame.get("id") or ""),
+                                title=str(frame.get("title") or ""),
+                                status=_status,
+                                duration=_dur,
+                                body=str(frame.get("tail") or frame.get("output") or frame.get("body") or ""),
+                                footer=str(frame.get("footer") or (f"log: {frame['log']}" if frame.get("log") else "")),
+                                iid=str(frame.get("iid") or ""),
+                            )
                         except Exception:
                             pass
 
@@ -946,9 +996,16 @@ class AgentSession:
                     _sent = getattr(sink, "agent_sent", None)
                     if _sent is not None:
                         try:
-                            _sent(str(frame.get("to") or ""), str(frame.get("whole") or ""),
-                                  ok=bool(frame.get("ok")), note=str(frame.get("note") or ""),
-                                  iid=str(frame.get("iid") or ""))
+                            _when = str(frame.get("when") or frame.get("at") or "")
+                            _skw = {"ok": bool(frame.get("ok")), "note": str(frame.get("note") or ""),
+                                    "iid": str(frame.get("iid") or "")}
+                            if _when:
+                                _skw["when"] = _when
+                            try:
+                                _sent(str(frame.get("to") or ""), str(frame.get("whole") or ""), **_skw)
+                            except TypeError:
+                                _skw.pop("when", None)
+                                _sent(str(frame.get("to") or ""), str(frame.get("whole") or ""), **_skw)
                         except Exception:
                             pass
 

@@ -31,8 +31,8 @@ def due(prev, state: str, now: float, heartbeat: float = HEARTBEAT_S) -> bool:
     return prev is None or prev[0] != state or now - prev[1] >= heartbeat
 
 
-async def watch(*, session_id, post, on_line=None, on_count=None, on_rows=None, tick: float = TICK_S,
-                heartbeat: float = HEARTBEAT_S,
+async def watch(*, session_id, post, on_line=None, on_event=None, on_count=None, on_rows=None,
+                tick: float = TICK_S, heartbeat: float = HEARTBEAT_S,
                 home: str = "", _monotonic=None, _sleep=None) -> None:
     """Run until cancelled. Seams, all given by the terminal's wiring:
       * session_id() -- async; the session this terminal's turns use ("" while it is not known yet);
@@ -83,9 +83,32 @@ async def watch(*, session_id, post, on_line=None, on_count=None, on_rows=None, 
                 if answer.get("ok"):
                     misses.pop(key, None)
                     if answer.get("ended"):
-                        jobs.mark_reported(job["path"], str(answer.get("state") or state))
-                        if on_line is not None and not answer.get("already"):
-                            on_line(str(answer.get("line") or jobs.line_of(job, {"state": state})))
+                        final_state = str(answer.get("state") or state)
+                        jobs.mark_reported(job["path"], final_state)
+                        if not answer.get("already"):
+                            line_text = str(answer.get("line") or jobs.line_of(job, got))
+                            if on_event is not None:
+                                tail = str(got.get("tail") or "")
+                                if not tail:
+                                    try:
+                                        tail = await asyncio.to_thread(jobs.log_tail, job["path"])
+                                    except Exception:
+                                        tail = ""
+                                started = float(job.get("started") or 0.0)
+                                dur_s = max(0.0, time.time() - started) if started > 0 else 0.0
+                                on_event({
+                                    "job_id": job["id"],
+                                    "title": job.get("title") or job.get("command") or "",
+                                    "command": job.get("command") or "",
+                                    "state": final_state,
+                                    "exit_code": got.get("exit_code"),
+                                    "duration_s": dur_s,
+                                    "tail": tail,
+                                    "log": f"{job['path']}/log",
+                                    "line": line_text,
+                                })
+                            elif on_line is not None:
+                                on_line(line_text)
                     continue
                 misses[key] = misses.get(key, 0) + 1
                 if misses[key] >= MISSES_KNOWN and state in sj.ENDED:
