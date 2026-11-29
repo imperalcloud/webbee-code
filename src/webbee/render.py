@@ -20,8 +20,11 @@ from webbee.ui_tokens import (
     GridHeader,
     format_credits,
     is_narrow,
+    mode_role,
     renders_block,
     style_for,
+    tier_display_name,
+    tier_role,
 )
 
 _GUTTER = 2   # left margin (cols) — the single consistent transcript gutter.
@@ -208,9 +211,8 @@ _ACCENT = "cyan"      # interactive chrome ONLY — live caret / mode / panel ur
 
 
 def _tier_thinking_style(tier: str, *, console=None) -> str:
-    """Dual-contrast thinking style mapped to semantic roles (safe on dark, light, 16-color, NO_COLOR)."""
-    role = "info" if tier == "supersmart" else ("brand" if tier == "ultrasmart" else "accent")
-    base = style_for(role, console=console)
+    """Dual-contrast thinking style mapped to the active model tier hue (Smart teal / SuperSmart blue / UltraSmart magenta)."""
+    base = style_for(tier_role(tier, bold=False), console=console)
     if not base:
         return ""
     # Strip bold so reasoning reads calmer than headers while keeping dual-contrast hue.
@@ -218,9 +220,12 @@ def _tier_thinking_style(tier: str, *, console=None) -> str:
     return "italic " + " ".join(parts) if parts else "italic"
 
 
+_SLOW_STEP_MS = 2000
+
+
 class _StepLine:
     """Reflow-safe unified ``step`` summary line (width-aware across 60/80/120 cols, no 2-col emojis,
-    duration/cost moved out of the 1-line summary into the expanded detail block)."""
+    colored by active model tier, showing elapsed time inline only for slow steps >= 2s)."""
 
     def __init__(
         self,
@@ -233,6 +238,8 @@ class _StepLine:
         summary: str,
         expandable: bool,
         lang: str,
+        tier: str = "",
+        duration_ms: int = 0,
     ) -> None:
         self.idx = idx
         self.ok = ok
@@ -242,6 +249,8 @@ class _StepLine:
         self.summary = summary
         self.expandable = expandable
         self.lang = lang
+        self.tier = tier
+        self.duration_ms = int(duration_ms or 0)
 
     def __rich_console__(self, console, options):
         from rich.cells import cell_len
@@ -254,16 +263,17 @@ class _StepLine:
         mark_s = style_for("success" if self.ok else "danger", console=console)
         muted_s = style_for("muted", console=console)
         text_s = style_for("text", console=console)
-        info_s = style_for("info", console=console)
+        tier_s = style_for(tier_role(self.tier, bold=False), console=console) if self.tier else style_for("info", console=console)
+        label_s = tier_s if self.tier else text_s
 
         line = Text()
         line.append(f"{mark} ", style=mark_s)
         line.append(f"{self.idx}. ", style=muted_s)
         if self.category and self.category != self.tool:
-            line.append(self.category, style=text_s)
+            line.append(self.category, style=label_s)
             line.append(f" · {self.tool}", style=muted_s)
         else:
-            line.append(self.tool, style=text_s)
+            line.append(self.tool, style=label_s)
 
         arg_clean = " ".join(self.arg.split())
         if arg_clean:
@@ -271,7 +281,11 @@ class _StepLine:
             budget = inner_w - cell_len(line.plain) - 3 - hint_reserve
             max_arg = max(8, min(20 if narrow else (28 if width <= 96 else 48), budget))
             arg_disp = arg_clean if len(arg_clean) <= max_arg else arg_clean[: max_arg - 1].rstrip() + "…"
-            line.append(f" ({arg_disp})", style=info_s)
+            line.append(f" ({arg_disp})", style=tier_s)
+
+        if self.duration_ms >= _SLOW_STEP_MS:
+            dur_s = i18n.fmt_duration(self.duration_ms / 1000.0, lang=self.lang)
+            line.append(f" · {dur_s}", style=muted_s)
 
         hint_text = (
             GLYPHS["collapsed"]
@@ -491,6 +505,24 @@ class RichSink:
         self._kernel_notes: list[str] = []  # structured final.kernel_notes lines for the kernel block
         self._pending_start = 0.0       # monotonic start of active tool call
         self._live_at = 0.0             # throttle clock for live line redraws
+        self._active_tier = ""          # active model tier for step/thought/footer tinting
+        self._active_mode = ""          # active execution mode for user_echo ❯ arrow tinting
+        self._answered_by = ""          # final.answered_by ('guide' | tier name)
+        self._final_model_tier = ""     # final.model_tier from kernel
+        self._guide_lines_seen: list[str] = []  # dedup inline Guide remarks within a turn
+
+    def _resolve_active_tier(self, explicit: str = "") -> str:
+        val = (explicit or "").strip().lower()
+        if val:
+            return val
+        active = (getattr(self, "_active_tier", "") or "").strip().lower()
+        return active or "webbeesmart"
+
+    def _resolve_active_mode(self, explicit: str = "") -> str:
+        val = (explicit or "").strip().lower()
+        if val:
+            return val
+        return (getattr(self, "_active_mode", "") or "default").strip().lower()
 
     def _output_pane(self):
         pane = getattr(self.console, "_pane", None)
@@ -607,6 +639,9 @@ class RichSink:
         self._step_records = {}
         self._step_gap = False     # the gap just below is the first step's own: none is added above its thought
         self._kernel_notes = []
+        self._answered_by = ""
+        self._final_model_tier = ""
+        self._guide_lines_seen = []
         self.clear_answer_delta()
         self.console.print()   # breathing room between the user's message and the response
         self._nudge()
@@ -641,6 +676,10 @@ class RichSink:
             else []
         )
         self._kernel_notes = []
+        _answered_by = str(getattr(self, "_answered_by", "") or "").strip().lower()
+        self._answered_by = ""
+        _final_tier = str(getattr(self, "_final_model_tier", "") or "").strip().lower()
+        self._final_model_tier = ""
         self._busy = False
         # The kernel session's own queue only exists while a run is live —
         # once this turn returns COMPLETE or user-stopped, the terminal no
@@ -708,12 +747,33 @@ class RichSink:
             wide_parts.append(sess_str)
 
         trailing = i18n.t("waiting_reply", lang=lang) if _awaits_reply else ""
+        badge = None
+        if _answered_by == "guide":
+            badge = (i18n.t("speaker_guide", lang=lang), "brand")
+        else:
+            _known_tiers = ("webbeesmart", "supersmart", "ultrasmart")
+            _speaker_tier = (
+                _final_tier
+                if _final_tier in _known_tiers
+                else (
+                    _answered_by
+                    if _answered_by in _known_tiers
+                    else (
+                        str(getattr(self, "_active_tier", "") or "").strip().lower()
+                        if str(getattr(self, "_active_tier", "") or "").strip().lower() in _known_tiers
+                        else ""
+                    )
+                )
+            )
+            if _speaker_tier:
+                badge = (tier_display_name(_speaker_tier), tier_role(_speaker_tier, bold=True))
         self.console.print(
             GridFooter(
                 block_kind=block_kind,
                 summary=" · ".join(wide_parts),
                 summary_narrow=" · ".join(narrow_parts),
                 trailing=trailing,
+                badge=badge,
             )
         )
         if _kernel_notes:
@@ -914,12 +974,14 @@ class RichSink:
         self._nudge()
 
     @renders_block("speech")
-    def user_echo(self, text: str) -> None:
+    def user_echo(self, text: str, mode: str = "") -> None:
         """Commit the just-sent user message as a clean unboxed speech line
-        using terminal-default text color (readable on dark and light themes)."""
+        using terminal-default text color (readable on dark and light themes)
+        and coloring the leading ``❯`` arrow by the active execution mode."""
         t_now = self._wall_hms()
+        arrow_style = self._style(mode_role(self._resolve_active_mode(mode)))
         line = Text()
-        line.append(f"{GLYPHS['user']} ", style=self._style("brand"))
+        line.append(f"{GLYPHS['user']} ", style=arrow_style)
         line.append(_clean(text), style=self._style("text"))
         line.append(f" · {t_now}", style=self._style("muted"))
         self.console.print(_pad(line))
@@ -1145,9 +1207,56 @@ class RichSink:
         self.clear_answer_delta()
         self._nudge()
 
+    def _promote_live_guide(self) -> None:
+        """Promote any buffered Guide lead-in (from ``answer_delta`` on k82–k86) into
+        an inline Guide remark in the transcript before the first step or thought."""
+        lead = (getattr(self, "_live_answer", "") or "").strip()
+        if not lead:
+            return
+        self.clear_answer_delta()
+        self.guide_say(lead, phase="opening")
+
+    @renders_block("speech")
+    def guide_say(self, text: str, *, phase: str = "opening") -> None:
+        """Render a live inline Guide remark directly inside the turn stream
+        (``opening`` / ``beat`` / ``ack_steer``) using Webbee's signature gold
+        accent and zero vertical borders, keeping the bottom tray uncluttered."""
+        clean = _clean(text).strip()
+        if not clean:
+            return
+        seen = getattr(self, "_guide_lines_seen", None)
+        if not isinstance(seen, list):
+            seen = []
+            self._guide_lines_seen = seen
+        if seen and seen[-1] == clean:
+            return
+        if (getattr(self, "_live_answer", "") or "").strip() == clean:
+            self.clear_answer_delta()
+        seen.append(clean)
+
+        lang = self._ui_lang()
+        t_now = self._wall_hms()
+        brand_s = self._style("brand")
+        muted_s = self._style("muted")
+        text_s = self._style("text")
+
+        if getattr(self, "_step_gap", False):
+            self.console.print()
+        head = Text()
+        head.append(f"{GLYPHS['brand']} ", style=brand_s)
+        head.append(i18n.t("speaker_webbee", lang=lang), style=brand_s)
+        if phase == "ack_steer":
+            head.append(f" · {i18n.t('guide_ack_steer', lang=lang)}", style=muted_s)
+        head.append(f" · {t_now}", style=muted_s)
+        self.console.print(_pad(head))
+        self.console.print(Padding(Text(clean, style=text_s), (0, 0, 0, BODY_INDENT)))
+        self._step_gap = True
+        self._nudge()
+
     # ---- TurnSink -------------------------------------------------------
     @renders_block("step")
     def tool_start(self, tool: str, args: dict) -> None:
+        self._promote_live_guide()
         self._tools += 1
         arg = call_subject(tool, args)
         self._pending = (tool, str(arg))
@@ -1231,6 +1340,8 @@ class RichSink:
             summary=clean_summary,
             expandable=is_expandable,
             lang=lang,
+            tier=str(getattr(self, "_active_tier", "") or "").strip().lower(),
+            duration_ms=duration_ms,
         )
         if is_expandable:
             from webbee.expand import Expandable, step_body
@@ -1558,10 +1669,13 @@ class RichSink:
 
     @renders_block("step")
     def thinking(self, text: str, tier: str = "", say: str = "", kind: str = "", lines=None) -> None:
+        self._promote_live_guide()
         if self._current.startswith((f"{GLYPHS['thought']} ", "💭 ")):
             self._current = ""            # the thought is finished: its live line gives way to the printed block
         lang = self._ui_lang()
         muted_s = self._style("muted")
+        if tier:
+            self._active_tier = str(tier).strip().lower()
         if kind:
             if kind == "native":
                 return
@@ -1569,12 +1683,7 @@ class RichSink:
                                if str(v or "").strip())
             if not (say or proto):
                 return
-            if not tier:
-                try:
-                    from webbee.tier_store import load_tier
-                    tier = load_tier() or "webbeesmart"
-                except Exception:
-                    tier = "webbeesmart"
+            tier = self._resolve_active_tier(tier)
             t_now = self._wall_hms()
             if getattr(self, "_step_gap", False):
                 self.console.print()
@@ -1599,12 +1708,7 @@ class RichSink:
             self._nudge()
             return
         if text:
-            if not tier:
-                try:
-                    from webbee.tier_store import load_tier
-                    tier = load_tier() or "webbeesmart"
-                except Exception:
-                    tier = "webbeesmart"
+            tier = self._resolve_active_tier(tier)
             style = _tier_thinking_style(tier, console=self.console)
             t_now = self._wall_hms()
             line = Text.assemble(

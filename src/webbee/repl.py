@@ -49,6 +49,9 @@ async def run_headless(cfg, mode: str, goal: str, *, marathon: bool, sink=None, 
         agent_factory = lambda c, tp, ws, m: AgentSession(c, tp, ws, m)  # noqa: E731
     agent = agent_factory(cfg, token_provider, workspace, mode)
 
+    sink._active_mode = mode
+    if getattr(agent, "model_tier", ""):
+        sink._active_tier = str(agent.model_tier)
     sink.note(f"🏁 Marathon launched: {goal}" if marathon else f"▶ {goal}")
     sink.begin_turn()
     try:
@@ -120,6 +123,8 @@ async def _inject_via_gateway(cfg, token_provider, agent, sink,
     except Exception:
         return False
     if ok:
+        if getattr(agent, "mode", ""):
+            sink._active_mode = str(agent.mode)
         sink.user_echo(text)   # the transcript records the message as sent
     return ok
 
@@ -1079,6 +1084,7 @@ async def _home_input(text: str, *, slots: SlotManager, cfg, token_provider, mod
         # No dock: `run_turn` (repl's `_run_turn`) never echoes on its own
         # (it only runs the agent turn), so this IS the one echo the typed
         # line gets.
+        new_slot.sink._active_mode = new_slot.mode
         new_slot.sink.user_echo(text)
         await run_turn(new_slot, text)
 
@@ -1633,6 +1639,7 @@ async def run_repl(cfg, mode: str = "default", *, once: bool = False, sink=None,
         # failed mid-turn inject still carries its steer_iid (tui.QueuedLine)
         # -- thread it so the kernel's dedup ring drops the twin if the
         # inject actually landed server-side (a plain typed line has none).
+        slot.sink._active_mode = slot.mode
         slot.sink.user_echo(line)
         await _run_turn(slot, line, steer_iid=getattr(line, "iid", ""))
         return "continue"
@@ -1660,6 +1667,10 @@ async def run_repl(cfg, mode: str = "default", *, once: bool = False, sink=None,
                 slot.label = label
                 slot.label_pinned = True
         _sink = slot.sink
+        _sink._active_mode = slot.mode
+        _tier = getattr(slot.agent, "model_tier", "") or ""
+        if _tier:
+            _sink._active_tier = str(_tier)
         _sink.begin_turn()
         kw = {"surface": surface} if surface else {}
         if steer_iid:
@@ -1928,6 +1939,10 @@ async def run_repl(cfg, mode: str = "default", *, once: bool = False, sink=None,
         `submit`/`_steer_submit_on` above."""
         async def _drive() -> None:
             _sink = slot.sink
+            _sink._active_mode = slot.mode
+            _tier = getattr(slot.agent, "model_tier", "") or ""
+            if _tier:
+                _sink._active_tier = str(_tier)
             _sink.begin_turn()
             _note = getattr(_sink, "note", None)
             if _note is not None:

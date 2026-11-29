@@ -61,7 +61,7 @@ GLYPHS: dict[str, str] = {
 PALETTE_HEX: dict[str, str] = {
     "muted": "#71717a",
     "border_subtle": "#71717a",
-    "brand": "#8b5cf6",
+    "brand": "#bf8000",          # Webbee signature gold (distinct from orange warning)
     "warning": "#ea580c",
     "warning_border": "#ea580c",
     "danger": "#dc2626",
@@ -71,13 +71,21 @@ PALETTE_HEX: dict[str, str] = {
     "info_bold": "#3b82f6",
     "accent": "#0891b2",
     "accent_border": "#0891b2",
+    # Model tier semantic hues (Smart / SuperSmart / UltraSmart)
+    "tier_webbeesmart": "#0d9488",
+    "tier_supersmart": "#3b82f6",
+    "tier_ultrasmart": "#c026d3",
+    # Mode semantic hues (matching toolbar/composer ❯: default / plan / autopilot)
+    "mode_default": "#0891b2",
+    "mode_plan": "#8b5cf6",
+    "mode_autopilot": "#bf8000",
 }
 
 _STYLES_TRUECOLOR: dict[str, str] = {
     "text": "",
     "muted": "#71717a",
     "border_subtle": "#71717a",
-    "brand": "bold #8b5cf6",
+    "brand": "bold #bf8000",
     "warning": "bold #ea580c",
     "warning_border": "#ea580c",
     "danger": "bold #dc2626",
@@ -87,15 +95,24 @@ _STYLES_TRUECOLOR: dict[str, str] = {
     "info_bold": "bold #3b82f6",
     "accent": "bold #0891b2",
     "accent_border": "#0891b2",
+    "tier_webbeesmart": "#0d9488",
+    "tier_webbeesmart_bold": "bold #0d9488",
+    "tier_supersmart": "#3b82f6",
+    "tier_supersmart_bold": "bold #3b82f6",
+    "tier_ultrasmart": "#c026d3",
+    "tier_ultrasmart_bold": "bold #c026d3",
+    "mode_default": "bold #0891b2",
+    "mode_plan": "bold #8b5cf6",
+    "mode_autopilot": "bold #bf8000",
 }
 
 _STYLES_ANSI16: dict[str, str] = {
     "text": "",
     "muted": "dim",
     "border_subtle": "dim",
-    "brand": "bold magenta",
-    "warning": "bold yellow",
-    "warning_border": "yellow",
+    "brand": "bold yellow",
+    "warning": "bold bright_red",
+    "warning_border": "bright_red",
     "danger": "bold red",
     "danger_border": "red",
     "success": "bold green",
@@ -103,7 +120,50 @@ _STYLES_ANSI16: dict[str, str] = {
     "info_bold": "bold blue",
     "accent": "bold cyan",
     "accent_border": "cyan",
+    "tier_webbeesmart": "cyan",
+    "tier_webbeesmart_bold": "bold cyan",
+    "tier_supersmart": "blue",
+    "tier_supersmart_bold": "bold blue",
+    "tier_ultrasmart": "magenta",
+    "tier_ultrasmart_bold": "bold magenta",
+    "mode_default": "bold cyan",
+    "mode_plan": "bold magenta",
+    "mode_autopilot": "bold yellow",
 }
+
+TIER_DISPLAY_NAMES: dict[str, str] = {
+    "webbeesmart": "Smart",
+    "supersmart": "SuperSmart",
+    "ultrasmart": "UltraSmart",
+}
+
+
+def tier_role(tier: str, *, bold: bool = False) -> str:
+    """Map a model tier identifier to its semantic color role."""
+    key = (tier or "").strip().lower()
+    if key == "supersmart":
+        base = "tier_supersmart"
+    elif key == "ultrasmart":
+        base = "tier_ultrasmart"
+    else:
+        base = "tier_webbeesmart"
+    return f"{base}_bold" if bold else base
+
+
+def tier_display_name(tier: str) -> str:
+    """Human-facing label for a model tier (Smart / SuperSmart / UltraSmart)."""
+    key = (tier or "").strip().lower()
+    return TIER_DISPLAY_NAMES.get(key, tier.strip() if tier else "")
+
+
+def mode_role(mode: str) -> str:
+    """Map an execution mode ('default' | 'plan' | 'autopilot') to its semantic color role."""
+    key = (mode or "").strip().lower()
+    if key == "plan":
+        return "mode_plan"
+    if key == "autopilot":
+        return "mode_autopilot"
+    return "mode_default"
 
 # Semantic role mapping for each of the 7 block kinds.
 BLOCK_ROLE_MAP: dict[str, tuple[str, str]] = {
@@ -306,6 +366,7 @@ def block_footer(
     *,
     width: int,
     trailing: str = "",
+    badge: tuple[str, str] | None = None,
     border_role: str | None = None,
     summary_role: str = "muted",
     console: Console | None = None,
@@ -317,21 +378,27 @@ def block_footer(
         raise ValueError(f"Unknown block_kind {block_kind!r}; expected one of {BLOCK_KINDS}")
     _, default_border = BLOCK_ROLE_MAP[block_kind]
     s_style = style_for(summary_role, console=console, color_mode=color_mode, env=env)
+    m_style = style_for("muted", console=console, color_mode=color_mode, env=env)
     t_style = style_for(
         "warning" if block_kind == "question" else "muted",
         console=console,
         color_mode=color_mode,
         env=env,
     )
+    label = Text()
+    if badge and badge[0]:
+        b_text, b_role = badge
+        label.append(b_text, style=style_for(b_role, console=console, color_mode=color_mode, env=env))
+        if summary or trailing:
+            label.append(" · ", style=m_style)
     if summary and trailing:
-        label = Text()
         label.append(summary, style=s_style)
-        label.append(" · ", style=style_for("muted", console=console, color_mode=color_mode, env=env))
+        label.append(" · ", style=m_style)
         label.append(trailing, style=t_style)
     elif trailing:
-        label = Text(trailing, style=t_style)
-    else:
-        label = Text(summary, style=s_style)
+        label.append(trailing, style=t_style)
+    elif summary:
+        label.append(summary, style=s_style)
     return rule_line(
         label,
         width=width,
@@ -414,6 +481,7 @@ class GridFooter:
     summary: str
     summary_narrow: str = ""
     trailing: str = ""
+    badge: tuple[str, str] | None = None
     border_role: str | None = None
     summary_role: str = "muted"
     color_mode: str | None = None
@@ -430,6 +498,7 @@ class GridFooter:
             summary,
             width=width,
             trailing=self.trailing,
+            badge=self.badge,
             border_role=self.border_role,
             summary_role=self.summary_role,
             console=console,

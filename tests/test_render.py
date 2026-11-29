@@ -498,13 +498,13 @@ def test_progress_wraps_with_gutter():
 
 
 def test_thinking_uses_explicit_ultrasmart_hue():
-    """The visible thinking body must use the dual-contrast brand hue for ultrasmart."""
+    """The visible thinking body must use the dual-contrast tier_ultrasmart hue."""
     c = Console(record=True, width=80, force_terminal=True, color_system="truecolor")
     s = RichSink(console=c, live_enabled=False, input_fn=lambda p: "", clock=lambda: 0.0)
     s.thinking("ultrasmart reasoning", tier="ultrasmart")
     rendered = c.export_text(styles=True)
-    # brand token #8b5cf6 -> RGB 139;92;246
-    assert "139;92;246" in rendered or "#8b5cf6" in rendered
+    # tier_ultrasmart token #c026d3 -> RGB 192;38;211
+    assert "192;38;211" in rendered or "#c026d3" in rendered
     assert "ultrasmart reasoning" in rendered
 
 

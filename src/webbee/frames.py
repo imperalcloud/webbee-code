@@ -128,6 +128,32 @@ def clear_answer_delta(sink) -> None:
         pass
 
 
+def show_guide_frame(sink, frame: dict, tag: str = "") -> None:
+    """Living Guide inline cue (frame ``guide``: phase ``opening`` | ``beat`` | ``ack_steer``).
+    Renders inline inside the turn transcript (not stuck in the bottom status bar).
+    Falls back to ``answer_delta`` on older/minimal sinks that have no ``guide_say``."""
+    if not isinstance(frame, dict):
+        return
+    text = frame.get("text")
+    if not isinstance(text, str) or not text.strip():
+        return
+    phase = str(frame.get("phase") or "opening").strip() or "opening"
+    shown = (tag + text) if tag else text
+    fn = getattr(sink, "guide_say", None)
+    if fn is None:
+        show_answer_delta(sink, {"text": shown})
+        return
+    try:
+        fn(shown, phase=phase)
+    except TypeError:
+        try:
+            fn(shown)
+        except Exception:
+            pass
+    except Exception:
+        pass
+
+
 def show_thinking(sink, tag: str, text: str, tier: str, frame: dict) -> None:
     """Hand a thinking frame to the sink: by its parts when the frame names them and the sink can take them -- the
     words for the person large, the step's protocol small, a provider's own reasoning not at all; whole, as

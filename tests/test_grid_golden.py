@@ -204,14 +204,14 @@ def test_speech_and_question_widths_modes_and_single_language(width: int, lang: 
         speech_head_raw = next(ln for ln in speech_raw.splitlines() if "Webbee" in _strip_ansi(ln))
         question_head_raw = next(ln for ln in question_raw.splitlines() if f"  ─ {GLYPHS['question']}" in _strip_ansi(ln))
         assert speech_head_raw != question_head_raw
-        # Brand violet (#8b5cf6 -> 139;92;246) vs warning orange (#ea580c -> 234;88;12)
+        # Brand signature gold (#bf8000 -> 191;128;0) vs warning orange (#ea580c -> 234;88;12)
         if mode == "truecolor":
-            assert "139;92;246" in speech_head_raw
+            assert "191;128;0" in speech_head_raw
             assert "234;88;12" in question_head_raw
         else:
-            # ANSI 16: magenta (35) for brand vs yellow (33) for warning
-            assert "35" in speech_head_raw
-            assert "33" in question_head_raw
+            # ANSI 16: yellow (33) for brand vs bright_red (91) for warning
+            assert "33" in speech_head_raw
+            assert "91" in question_head_raw
 
 
 def test_speech_omits_credits_when_zero():
@@ -372,9 +372,9 @@ def test_error_and_warning_blocks_widths_modes_and_single_language(width: int, l
             assert "220;38;38" in err_head
             assert "234;88;12" in warn_head
         else:
-            # ANSI 16: red (31) vs yellow (33)
+            # ANSI 16: red (31) vs bright_red (91) — distinct from yellow (33) brand
             assert "31" in err_head
-            assert "33" in warn_head
+            assert "91" in warn_head
 
 
 @pytest.mark.parametrize("lang", ["ru", "en"])
@@ -516,9 +516,9 @@ def test_error_and_warning_blocks_widths_modes_and_single_language(width: int, l
             assert "220;38;38" in err_head
             assert "234;88;12" in warn_head
         else:
-            # ANSI 16: red (31) vs yellow (33)
+            # ANSI 16: red (31) vs bright_red (91) — distinct from yellow (33) brand
             assert "31" in err_head
-            assert "33" in warn_head
+            assert "91" in warn_head
 
 
 @pytest.mark.parametrize("lang", ["ru", "en"])

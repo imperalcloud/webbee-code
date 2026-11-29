@@ -90,6 +90,7 @@ _CATALOG: dict[str, dict[str, str]] = {
         "empty_agent_message": "(empty agent message)",
         # Block labels: speech & question
         "speaker_webbee": "Webbee",
+        "speaker_guide": "Guide",
         "speaker_you": "You",
         "streaming_badge": "working",
         "needs_reply": "Waiting for your reply",
@@ -126,6 +127,7 @@ _CATALOG: dict[str, dict[str, str]] = {
         "stop_waits_on_you": "waits on you",
         "stop_open": "open",
         "plan_mode_source": "plan mode",
+        "guide_ack_steer": "got it",
         "plan_blocked_body": "Blocked {tool} in plan mode — Shift+Tab to allow changes",
         # Block labels: step / diff / plan
         "step_ok": "ok",
@@ -209,6 +211,7 @@ _CATALOG: dict[str, dict[str, str]] = {
         "empty_agent_message": "(пустое сообщение агента)",
         # Block labels: speech & question
         "speaker_webbee": "Webbee",
+        "speaker_guide": "Гид",
         "speaker_you": "Ты",
         "streaming_badge": "в работе",
         "needs_reply": "Нужен твой ответ",
@@ -245,6 +248,7 @@ _CATALOG: dict[str, dict[str, str]] = {
         "stop_waits_on_you": "ждёт тебя",
         "stop_open": "открыто",
         "plan_mode_source": "режим плана",
+        "guide_ack_steer": "приняла",
         "plan_blocked_body": "Действие {tool} заблокировано в режиме плана — Shift+Tab разрешит изменения",
         # Block labels: step / diff / plan
         "step_ok": "готово",

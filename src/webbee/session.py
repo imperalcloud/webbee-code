@@ -23,6 +23,7 @@ from webbee.frames import (
     render_foreign_frame,
     render_todo_frame,
     show_answer_delta,
+    show_guide_frame,
     show_thinking,
     show_tool_result,
     show_thinking_live,
@@ -528,7 +529,7 @@ class AgentSession:
         coding_context = {
             **coding_context,
             "client_version": __version__,
-            "client_capabilities": ["answer_delta", "kernel_notes_field"],
+            "client_capabilities": ["answer_delta", "kernel_notes_field", "guide_inline"],
         }
         if self.model_tier:
             coding_context = {**coding_context, "model_tier": self.model_tier}
@@ -631,6 +632,16 @@ class AgentSession:
         self.session_id = session_id
         self._task_id = task_id
         self.steps = deque(maxlen=200)
+        if getattr(self, "model_tier", ""):
+            try:
+                setattr(sink, "_active_tier", self.model_tier)
+            except Exception:
+                pass
+        if getattr(self, "mode", ""):
+            try:
+                setattr(sink, "_active_mode", self.mode)
+            except Exception:
+                pass
 
         seen: OrderedDict = OrderedDict()  # req_id -> already-posted result
                                             # (at-least-once dedup); LRU-64 via
@@ -958,6 +969,12 @@ class AgentSession:
                 elif ftype == "thinking_delta":  # the thought as it is being written -> the live line
                     show_thinking_live(sink, _tag, frame)
 
+                elif ftype == "guide":  # inline Guide speech (opening / beat / ack_steer)
+                    _ftid = frame.get("task_id", "")
+                    if _ftid and self._task_id and _ftid != self._task_id:
+                        continue
+                    show_guide_frame(sink, frame, tag=_tag)
+
                 elif ftype == "answer_delta":  # live answer chunk (Guide lead-in / streaming words) -> live tail
                     _ftid = frame.get("task_id", "")
                     if _ftid and self._task_id and _ftid != self._task_id:
@@ -1187,6 +1204,8 @@ class AgentSession:
                     # with no support for the field (a bare test double)
                     # just never sees the attribute -- harmless getattr.
                     setattr(sink, "_awaits_reply", bool(frame.get("awaits_reply")))
+                    setattr(sink, "_answered_by", str(frame.get("answered_by") or "").strip())
+                    setattr(sink, "_final_model_tier", str(frame.get("model_tier") or "").strip())
                     _raw_kn = frame.get("kernel_notes")
                     setattr(
                         sink,
