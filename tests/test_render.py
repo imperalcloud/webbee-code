@@ -88,6 +88,20 @@ def test_end_turn_without_begin_turn_shows_zero_elapsed():
     assert "0.0s" in out
 
 
+def test_fresh_sink_without_begin_turn_initializes_all_turn_fields():
+    s = _sink()
+    assert s._step_gap is False
+    assert s._awaits_reply is False
+    assert s._pending_start == 0.0
+    assert s._live_at == 0.0
+    s.thinking("resumed step")
+    s.tool_result("read_file", True, "ok")
+    s.answer_delta("draft")
+    s.end_turn("resumed final")
+    out = s.console.export_text()
+    assert "resumed final" in out
+
+
 def test_begin_turn_twice_does_not_raise():
     s = _sink()
     s.begin_turn()

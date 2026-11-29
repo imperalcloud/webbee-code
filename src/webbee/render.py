@@ -290,6 +290,10 @@ class RichSink:
         self._turn_failed = False       # ERROR (not a user stop) ended the last turn (W1 front-3b)
         self._parked = False            # marathon PARKED this turn (W1 front-3b) -> end_turn keeps remote_pending
         self._live_answer = ""          # transient streaming answer text (answer_delta frames)
+        self._step_gap = False          # step/speech gap guard (safe when end_turn runs without begin_turn)
+        self._awaits_reply = False      # kernel signal that the current final answer awaits a human reply
+        self._pending_start = 0.0       # monotonic start of active tool call
+        self._live_at = 0.0             # throttle clock for live line redraws
 
     def _output_pane(self):
         pane = getattr(self.console, "_pane", None)
