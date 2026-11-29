@@ -55,14 +55,16 @@ async def run_headless(cfg, mode: str, goal: str, *, marathon: bool, sink=None, 
         text = await (agent.run(goal, sink, marathon=True, goal=goal) if marathon else agent.run(goal, sink))
     except (KeyboardInterrupt, asyncio.CancelledError):
         await agent.stop()
-        sink.note("Interrupted.")
+        _emit_error_or_note(sink, "Interrupted.", severity="warning", glyph_key="pause")
         sink.end_turn("")   # clear busy (poller starvation guard)
         return ""
     except Exception as e:  # network/auth/etc — never crash
         if type(e).__name__ in ("StreamAuthError", "NotLoggedInError"):
-            sink.note("Session expired or access revoked — run /login to sign in again.")
+            _emit_error_or_note(sink, "Session expired or access revoked — run /login to sign in again.",
+                                severity="error", source="auth")
         else:
-            sink.note(f"Error: {type(e).__name__}: {e}")
+            _emit_error_or_note(sink, f"{type(e).__name__}: {e}",
+                                severity="error", fallback=f"Error: {type(e).__name__}: {e}")
         sink.end_turn("")   # clear busy: a stuck 'working' also starves the idle-steer poller
         return ""
     sink.end_turn(text)
@@ -72,6 +74,25 @@ async def run_headless(cfg, mode: str, goal: str, *, marathon: bool, sink=None, 
     if kind:
         print(f"end: {kind}", flush=True)
     return text
+
+
+def _emit_error_or_note(
+    sink,
+    message: str,
+    *,
+    severity: str = "error",
+    source: str = "",
+    title: str | None = None,
+    glyph_key: str | None = None,
+    fallback: str | None = None,
+) -> None:
+    """Route explicit runtime errors/warnings to ``RichSink.error_block`` while
+    keeping minimal/test sinks (which only implement ``note(msg)``) unchanged."""
+    err_fn = getattr(sink, "error_block", None)
+    if err_fn is not None:
+        err_fn(message, severity=severity, source=source, title=title, glyph_key=glyph_key)
+    else:
+        sink.note(fallback if fallback is not None else message)
 
 
 async def _inject_via_gateway(cfg, token_provider, agent, sink,
@@ -1660,13 +1681,30 @@ async def run_repl(cfg, mode: str = "default", *, once: bool = False, sink=None,
             if _mark is not None:
                 _mark()
             if type(e).__name__ in ("StreamAuthError", "NotLoggedInError"):
-                _sink.note("Session expired or access revoked — run /login to sign in again.")
+                _emit_error_or_note(
+                    _sink,
+                    "Session expired or access revoked — run /login to sign in again.",
+                    severity="error",
+                    source="auth",
+                )
             else:
-                _sink.note(f"Error: {type(e).__name__}: {e}")
+                _emit_error_or_note(
+                    _sink,
+                    f"{type(e).__name__}: {e}",
+                    severity="error",
+                    fallback=f"Error: {type(e).__name__}: {e}",
+                )
             _sink.end_turn("")   # clear busy: a stuck 'working' also starves the idle-steer poller
             if slot.pending:
-                _sink.note(f"⏸ queue held: {len(slot.pending)} queued message(s) wait "
-                           "— ↑ pulls the next into the input, /queue clear drops them")
+                _emit_error_or_note(
+                    _sink,
+                    f"queue held: {len(slot.pending)} queued message(s) wait "
+                    "— ↑ pulls the next into the input, /queue clear drops them",
+                    severity="warning",
+                    glyph_key="pause",
+                    fallback=f"⏸ queue held: {len(slot.pending)} queued message(s) wait "
+                             "— ↑ pulls the next into the input, /queue clear drops them",
+                )
             return
         _sink.end_turn(text)
 
@@ -1901,7 +1939,7 @@ async def run_repl(cfg, mode: str = "default", *, once: bool = False, sink=None,
                                                marathon=not once)
             except (KeyboardInterrupt, asyncio.CancelledError):
                 _sink.abort()
-                _sink.note("Interrupted.")
+                _emit_error_or_note(_sink, "Interrupted.", severity="warning", glyph_key="pause")
                 _sink.end_turn("")   # clear busy (poller starvation guard)
                 return
             except Exception as e:  # network/auth/etc — never crash the poller
@@ -1909,13 +1947,30 @@ async def run_repl(cfg, mode: str = "default", *, once: bool = False, sink=None,
                 if _mark is not None:
                     _mark()
                 if type(e).__name__ in ("StreamAuthError", "NotLoggedInError"):
-                    _sink.note("Session expired or access revoked — run /login to sign in again.")
+                    _emit_error_or_note(
+                        _sink,
+                        "Session expired or access revoked — run /login to sign in again.",
+                        severity="error",
+                        source="auth",
+                    )
                 else:
-                    _sink.note(f"Error: {type(e).__name__}: {e}")
+                    _emit_error_or_note(
+                        _sink,
+                        f"{type(e).__name__}: {e}",
+                        severity="error",
+                        fallback=f"Error: {type(e).__name__}: {e}",
+                    )
                 _sink.end_turn("")
                 if slot.pending:
-                    _sink.note(f"⏸ queue held: {len(slot.pending)} queued message(s) wait "
-                               "— ↑ pulls the next into the input, /queue clear drops them")
+                    _emit_error_or_note(
+                        _sink,
+                        f"queue held: {len(slot.pending)} queued message(s) wait "
+                        "— ↑ pulls the next into the input, /queue clear drops them",
+                        severity="warning",
+                        glyph_key="pause",
+                        fallback=f"⏸ queue held: {len(slot.pending)} queued message(s) wait "
+                                 "— ↑ pulls the next into the input, /queue clear drops them",
+                    )
                 return
             _sink.end_turn(text)
 

@@ -1027,10 +1027,23 @@ class AgentSession:
                     self.last_end = str(frame.get("end") or "")
                     setattr(sink, "_awaits_reply", bool(frame.get("awaits_reply")) or self.last_end == "question")
                     # a stop that ends as a question carries the kernel's report of it: the facts under the words
-                    _facts = stop_report_lines(frame.get("report"))
-                    _note = getattr(sink, "note", None)
-                    if _facts and _note is not None:
-                        _note("\n".join(["⏸ The work waits on you. What the kernel holds:", *_facts]))
+                    _err_blk = getattr(sink, "error_block", None)
+                    if _err_blk is not None:
+                        from webbee import i18n as _i18n
+                        _lang = getattr(sink, "_ui_lang", lambda: _i18n.resolve_lang())()
+                        _facts = stop_report_lines(frame.get("report"), lang=_lang)
+                        if _facts:
+                            _err_blk(
+                                "\n".join(_facts),
+                                severity="warning",
+                                title=_i18n.t("kernel_waits_title", lang=_lang),
+                                glyph_key="pause",
+                            )
+                    else:
+                        _facts = stop_report_lines(frame.get("report"))
+                        _note = getattr(sink, "note", None)
+                        if _facts and _note is not None:
+                            _note("\n".join(["⏸ The work waits on you. What the kernel holds:", *_facts]))
                     _got_final = True
                     return frame.get("text", "")
 
@@ -1044,6 +1057,19 @@ class AgentSession:
                     # types by ignoring them).
                     if ftype == "todo":
                         render_todo_frame(frame, sink)
+                    elif ftype == "marathon_paused" and getattr(sink, "error_block", None) is not None:
+                        from webbee import i18n as _i18n
+                        _lang = getattr(sink, "_ui_lang", lambda: _i18n.resolve_lang())()
+                        _why = str(frame.get("why") or "").strip()
+                        _reason = str(frame.get("reason") or frame.get("summary") or "").strip()
+                        _title = _i18n.t("kernel_stop_title" if _why else "marathon_stopped", lang=_lang)
+                        _lines = []
+                        if _why:
+                            _lines.append(_why)
+                            _lines.extend(stop_report_lines(frame.get("report"), lang=_lang))
+                        elif _reason:
+                            _lines.append(_reason)
+                        sink.error_block("\n".join(_lines), severity="warning", title=_title, glyph_key="pause")
                     else:
                         _note = getattr(sink, "note", None)
                         if _note is not None:

@@ -316,3 +316,291 @@ def test_commit2_render_methods_declare_valid_block_kinds():
         kinds = getattr(fn, "_block_kinds", ())
         assert kinds, f"RichSink.{method_name} missing @renders_block(...)"
         assert set(kinds) <= set(BLOCK_KINDS)
+
+
+# ---- Commit 3: error block golden snapshots & invariants (60/80/120, ru/en, NO_COLOR/ansi16) ----
+
+
+@pytest.mark.parametrize("width", [60, 80, 120])
+@pytest.mark.parametrize("lang", ["ru", "en"])
+@pytest.mark.parametrize("mode", ["truecolor", "ansi16", "none"])
+def test_error_and_warning_blocks_widths_modes_and_single_language(width: int, lang: str, mode: str):
+    err_sink, err_buf = _make_sink(width=width, lang=lang, mode=mode)
+    err_sink.note(
+        "IMAP-сервер mail.imperal.io:993 не ответил за 10с." if lang == "ru"
+        else "IMAP server mail.imperal.io:993 timed out after 10s.",
+        level="error",
+        source="Почта" if lang == "ru" else "Mail",
+    )
+    err_raw = err_buf.getvalue()
+    err_lines = _assert_grid_geometry(err_raw, width, no_color=(mode == "none"))
+
+    warn_sink, warn_buf = _make_sink(width=width, lang=lang, mode=mode)
+    warn_sink.note(
+        "Повторное подключение к потоку событий." if lang == "ru"
+        else "Reconnecting to event stream.",
+        level="warning",
+        source="Шлюз" if lang == "ru" else "Gateway",
+    )
+    warn_raw = warn_buf.getvalue()
+    warn_lines = _assert_grid_geometry(warn_raw, width, no_color=(mode == "none"))
+
+    err_title = "Ошибка" if lang == "ru" else "Error"
+    warn_title = "Внимание" if lang == "ru" else "Warning"
+    assert any(f"  ─ {GLYPHS['fail']} {err_title}" in ln for ln in err_lines)
+    assert any(f"  ─ {GLYPHS['warn']} {warn_title}" in ln for ln in warn_lines)
+
+    copy_word = "копировать" if lang == "ru" else "copy"
+    if width <= NARROW_WIDTH:
+        assert copy_word not in err_lines[0]
+        assert GLYPHS["copy"] in err_lines[0]
+    else:
+        assert f"{GLYPHS['copy']} {copy_word}" in err_lines[0]
+
+    combined_plain = "\n".join(err_lines + warn_lines)
+    if lang == "ru":
+        for leak in (*_EN_LEAKS_IN_RU, "Error", "Warning", "Reconnecting"):
+            assert leak not in combined_plain, f"English leak {leak!r} in ru error screen"
+    else:
+        assert not _CYRILLIC_RE.search(combined_plain), "Cyrillic leaked into en error screen"
+
+    if mode != "none":
+        err_head = next(ln for ln in err_raw.splitlines() if f"  ─ {GLYPHS['fail']}" in _strip_ansi(ln))
+        warn_head = next(ln for ln in warn_raw.splitlines() if f"  ─ {GLYPHS['warn']}" in _strip_ansi(ln))
+        if mode == "truecolor":
+            # danger #dc2626 (220;38;38) vs warning #ea580c (234;88;12)
+            assert "220;38;38" in err_head
+            assert "234;88;12" in warn_head
+        else:
+            # ANSI 16: red (31) vs yellow (33)
+            assert "31" in err_head
+            assert "33" in warn_head
+
+
+@pytest.mark.parametrize("lang", ["ru", "en"])
+def test_reconnecting_long_outage_and_plan_blocked_use_error_grid(lang: str):
+    sink, buf = _make_sink(width=80, lang=lang, mode="none", clock_vals=(0.0, 350.0))
+    sink.reconnecting(1, 2.0)
+    sink.reconnecting(0, 0.0)
+    sink.plan_blocked("edit_file")
+
+    raw = buf.getvalue()
+    lines = _assert_grid_geometry(raw, 80, no_color=True)
+    reconn_title = "Переподключение" if lang == "ru" else "Reconnecting"
+    plan_src = "режим плана" if lang == "ru" else "plan mode"
+    assert any(f"  ─ {GLYPHS['warn']} {reconn_title}" in ln for ln in lines)
+    assert any(plan_src in ln for ln in lines)
+    assert any("edit_file" in ln and "Shift+Tab" in ln for ln in lines)
+    if lang == "en":
+        assert not _CYRILLIC_RE.search(raw)
+    else:
+        for leak in ("Reconnecting", "plan mode", "Blocked edit_file"):
+            assert leak not in raw
+
+
+def test_error_block_header_copyable_and_reflow_60_80_120(monkeypatch):
+    import webbee.clipboard as cb
+
+    pane = OutputPane(width=80)
+    sink = RichSink(
+        console=pane.console,
+        live_enabled=False,
+        on_output=pane.notify,
+        lang="ru",
+        time_fn=lambda: "14:46:21",
+    )
+    msg = "IMAP-сервер mail.imperal.io:993 не ответил за 10с."
+    sink.error_block(msg, source="Почта", severity="error")
+
+    got = []
+    monkeypatch.setattr(cb, "copy_to_clipboard", lambda t: got.append(t) or "copied")
+    rows = [_strip_ansi(ln) for ln in pane._all_lines()]
+    head_row = next(i for i, ln in enumerate(rows) if "Ошибка · Почта" in ln)
+    assert pane.toggle_at(head_row)
+    assert got == [msg]
+
+    for w in (60, 120, 80):
+        pane.reflow(w)
+        plain = "\n".join(_strip_ansi(ln) for ln in pane._all_lines())
+        _assert_grid_geometry(plain, w)
+
+
+def test_stop_report_lines_single_language_ru_and_en():
+    from webbee.frames import stop_report_lines
+
+    report = {
+        "done": ["Чтение конфига"],
+        "item": "Запрос к хосту",
+        "tried": [{"call": "ssh host uptime", "times": 2, "ok": False, "result": "timeout"}],
+        "waits": [{"item": "Отправка", "on": "адрес получателя"}],
+        "open": ["Финальный отчёт"],
+    }
+    ru_text = "\n".join(stop_report_lines(report, lang="ru"))
+    for word in ("проверено:", "текущий шаг:", "пробовала:", "ОШИБКА", "ждёт тебя:", "открыто:"):
+        assert word in ru_text
+    for leak in ("proven:", "stands on:", "tried:", "FAILED", "waits on you:", "open:"):
+        assert leak not in ru_text
+
+    en_report = {
+        "done": ["Read config"],
+        "item": "Query host",
+        "tried": [{"call": "ssh host uptime", "times": 2, "ok": False, "result": "timeout"}],
+        "waits": [{"item": "Send", "on": "recipient address"}],
+        "open": ["Final report"],
+    }
+    en_text = "\n".join(stop_report_lines(en_report, lang="en"))
+    for word in ("proven:", "stands on:", "tried:", "FAILED", "waits on you:", "open:"):
+        assert word in en_text
+    assert not _CYRILLIC_RE.search(en_text)
+
+
+def test_commit3_error_render_methods_declare_valid_block_kinds():
+    for method_name in ("error_block", "note", "reconnecting", "plan_blocked"):
+        fn = getattr(RichSink, method_name)
+        kinds = getattr(fn, "_block_kinds", ())
+        assert "error" in kinds, f"RichSink.{method_name} missing @renders_block('error')"
+        assert set(kinds) <= set(BLOCK_KINDS)
+
+
+# ---- Commit 3: error block golden snapshots & invariants (60/80/120, ru/en, NO_COLOR/ansi16) ----
+
+
+@pytest.mark.parametrize("width", [60, 80, 120])
+@pytest.mark.parametrize("lang", ["ru", "en"])
+@pytest.mark.parametrize("mode", ["truecolor", "ansi16", "none"])
+def test_error_and_warning_blocks_widths_modes_and_single_language(width: int, lang: str, mode: str):
+    err_sink, err_buf = _make_sink(width=width, lang=lang, mode=mode)
+    err_sink.note(
+        "IMAP-сервер mail.imperal.io:993 не ответил за 10с." if lang == "ru"
+        else "IMAP server mail.imperal.io:993 timed out after 10s.",
+        level="error",
+        source="Почта" if lang == "ru" else "Mail",
+    )
+    err_raw = err_buf.getvalue()
+    err_lines = _assert_grid_geometry(err_raw, width, no_color=(mode == "none"))
+
+    warn_sink, warn_buf = _make_sink(width=width, lang=lang, mode=mode)
+    warn_sink.note(
+        "Повторное подключение к потоку событий." if lang == "ru"
+        else "Reconnecting to event stream.",
+        level="warning",
+        source="Шлюз" if lang == "ru" else "Gateway",
+    )
+    warn_raw = warn_buf.getvalue()
+    warn_lines = _assert_grid_geometry(warn_raw, width, no_color=(mode == "none"))
+
+    err_title = "Ошибка" if lang == "ru" else "Error"
+    warn_title = "Внимание" if lang == "ru" else "Warning"
+    assert any(f"  ─ {GLYPHS['fail']} {err_title}" in ln for ln in err_lines)
+    assert any(f"  ─ {GLYPHS['warn']} {warn_title}" in ln for ln in warn_lines)
+
+    copy_word = "копировать" if lang == "ru" else "copy"
+    if width <= NARROW_WIDTH:
+        assert copy_word not in err_lines[0]
+        assert GLYPHS["copy"] in err_lines[0]
+    else:
+        assert f"{GLYPHS['copy']} {copy_word}" in err_lines[0]
+
+    combined_plain = "\n".join(err_lines + warn_lines)
+    if lang == "ru":
+        for leak in (*_EN_LEAKS_IN_RU, "Error", "Warning", "Reconnecting"):
+            assert leak not in combined_plain, f"English leak {leak!r} in ru error screen"
+    else:
+        assert not _CYRILLIC_RE.search(combined_plain), "Cyrillic leaked into en error screen"
+
+    if mode != "none":
+        err_head = next(ln for ln in err_raw.splitlines() if f"  ─ {GLYPHS['fail']}" in _strip_ansi(ln))
+        warn_head = next(ln for ln in warn_raw.splitlines() if f"  ─ {GLYPHS['warn']}" in _strip_ansi(ln))
+        if mode == "truecolor":
+            # danger #dc2626 (220;38;38) vs warning #ea580c (234;88;12)
+            assert "220;38;38" in err_head
+            assert "234;88;12" in warn_head
+        else:
+            # ANSI 16: red (31) vs yellow (33)
+            assert "31" in err_head
+            assert "33" in warn_head
+
+
+@pytest.mark.parametrize("lang", ["ru", "en"])
+def test_reconnecting_long_outage_and_plan_blocked_use_error_grid(lang: str):
+    sink, buf = _make_sink(width=80, lang=lang, mode="none", clock_vals=(0.0, 350.0))
+    sink.reconnecting(1, 2.0)
+    sink.reconnecting(0, 0.0)
+    sink.plan_blocked("edit_file")
+
+    raw = buf.getvalue()
+    lines = _assert_grid_geometry(raw, 80, no_color=True)
+    reconn_title = "Переподключение" if lang == "ru" else "Reconnecting"
+    plan_src = "режим плана" if lang == "ru" else "plan mode"
+    assert any(f"  ─ {GLYPHS['warn']} {reconn_title}" in ln for ln in lines)
+    assert any(plan_src in ln for ln in lines)
+    assert any("edit_file" in ln and "Shift+Tab" in ln for ln in lines)
+    if lang == "en":
+        assert not _CYRILLIC_RE.search(raw)
+    else:
+        for leak in ("Reconnecting", "plan mode", "Blocked edit_file"):
+            assert leak not in raw
+
+
+def test_error_block_header_copyable_and_reflow_60_80_120(monkeypatch):
+    import webbee.clipboard as cb
+
+    pane = OutputPane(width=80)
+    sink = RichSink(
+        console=pane.console,
+        live_enabled=False,
+        on_output=pane.notify,
+        lang="ru",
+        time_fn=lambda: "14:46:21",
+    )
+    msg = "IMAP-сервер mail.imperal.io:993 не ответил за 10с."
+    sink.error_block(msg, source="Почта", severity="error")
+
+    got = []
+    monkeypatch.setattr(cb, "copy_to_clipboard", lambda t: got.append(t) or "copied")
+    rows = [_strip_ansi(ln) for ln in pane._all_lines()]
+    head_row = next(i for i, ln in enumerate(rows) if "Ошибка · Почта" in ln)
+    assert pane.toggle_at(head_row)
+    assert got == [msg]
+
+    for w in (60, 120, 80):
+        pane.reflow(w)
+        plain = "\n".join(_strip_ansi(ln) for ln in pane._all_lines())
+        _assert_grid_geometry(plain, w)
+
+
+def test_stop_report_lines_single_language_ru_and_en():
+    from webbee.frames import stop_report_lines
+
+    report = {
+        "done": ["Чтение конфига"],
+        "item": "Запрос к хосту",
+        "tried": [{"call": "ssh host uptime", "times": 2, "ok": False, "result": "timeout"}],
+        "waits": [{"item": "Отправка", "on": "адрес получателя"}],
+        "open": ["Финальный отчёт"],
+    }
+    ru_text = "\n".join(stop_report_lines(report, lang="ru"))
+    for word in ("проверено:", "текущий шаг:", "пробовала:", "ОШИБКА", "ждёт тебя:", "открыто:"):
+        assert word in ru_text
+    for leak in ("proven:", "stands on:", "tried:", "FAILED", "waits on you:", "open:"):
+        assert leak not in ru_text
+
+    en_report = {
+        "done": ["Read config"],
+        "item": "Query host",
+        "tried": [{"call": "ssh host uptime", "times": 2, "ok": False, "result": "timeout"}],
+        "waits": [{"item": "Send", "on": "recipient address"}],
+        "open": ["Final report"],
+    }
+    en_text = "\n".join(stop_report_lines(en_report, lang="en"))
+    for word in ("proven:", "stands on:", "tried:", "FAILED", "waits on you:", "open:"):
+        assert word in en_text
+    assert not _CYRILLIC_RE.search(en_text)
+
+
+def test_commit3_error_render_methods_declare_valid_block_kinds():
+    for method_name in ("error_block", "note", "reconnecting", "plan_blocked"):
+        fn = getattr(RichSink, method_name)
+        kinds = getattr(fn, "_block_kinds", ())
+        assert "error" in kinds, f"RichSink.{method_name} missing @renders_block('error')"
+        assert set(kinds) <= set(BLOCK_KINDS)

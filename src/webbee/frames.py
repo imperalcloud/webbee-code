@@ -336,31 +336,42 @@ def render_foreign_frame(frame: dict, sink) -> None:
 _MARATHON_FACT_TYPES = ("marathon_plan", "milestone", "marathon_paused", "todo")
 
 
-def stop_report_lines(report) -> list[str]:
+def stop_report_lines(report, *, lang: str = "en") -> list[str]:
     """The kernel's report of a stop, one line per fact, as the kernel sent it (nothing is judged or reworded
     here): what it saw proven, the item the work stands on, each call tried there with how it ended, what waits
     on the person, what is still open. A field that is missing or of another shape is skipped, never an error."""
+    from webbee import i18n
+
     r = report if isinstance(report, dict) else {}
 
     def texts(key):
         return [str(x).strip() for x in (r.get(key) if isinstance(r.get(key), list) else []) if str(x).strip()]
-    out = [f"  ✓ proven: {t}" for t in texts("done")]
+
+    lbl_proven = i18n.t("stop_proven", lang=lang)
+    lbl_stands = i18n.t("stop_stands_on", lang=lang)
+    lbl_tried = i18n.t("stop_tried", lang=lang)
+    lbl_ran = i18n.t("stop_ran", lang=lang)
+    lbl_failed = i18n.t("stop_failed", lang=lang)
+    lbl_waits = i18n.t("stop_waits_on_you", lang=lang)
+    lbl_open = i18n.t("stop_open", lang=lang)
+
+    out = [f"  ✓ {lbl_proven}: {t}" for t in texts("done")]
     item = str(r.get("item") or "").strip()
     if item:
-        out.append(f"  ▸ stands on: {item}")
+        out.append(f"  ▸ {lbl_stands}: {item}")
     for t in r.get("tried") if isinstance(r.get("tried"), list) else []:
         if isinstance(t, dict) and str(t.get("call") or "").strip():
             times = f" x{t['times']}" if isinstance(t.get("times"), int) and t["times"] > 1 else ""
-            mark = "" if "ok" not in t else ("ran" if t.get("ok") else "FAILED")
+            mark = "" if "ok" not in t else (lbl_ran if t.get("ok") else lbl_failed)
             result = str(t.get("result") or "").strip()
-            out.append("  · tried: " + " ".join(x for x in (mark + times, f"`{t['call']}`") if x.strip())
+            out.append(f"  · {lbl_tried}: " + " ".join(x for x in (mark + times, f"`{t['call']}`") if x.strip())
                        + (f" -- {result}" if result else ""))
     for w in r.get("waits") if isinstance(r.get("waits"), list) else []:
         if isinstance(w, dict) and str(w.get("on") or "").strip():
-            out.append(f"  ? waits on you: {w['on']}" + (f" ({w['item']})" if str(w.get("item") or "").strip() else ""))
+            out.append(f"  ? {lbl_waits}: {w['on']}" + (f" ({w['item']})" if str(w.get("item") or "").strip() else ""))
     waiting = {str(w.get("item")) for w in (r.get("waits") if isinstance(r.get("waits"), list) else [])
                if isinstance(w, dict)}
-    out += [f"  ○ open: {t}" for t in texts("open") if t != item and t not in waiting]
+    out += [f"  ○ {lbl_open}: {t}" for t in texts("open") if t != item and t not in waiting]
     return out
 
 

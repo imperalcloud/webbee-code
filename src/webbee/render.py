@@ -514,22 +514,89 @@ class RichSink:
         self.console.print()   # breathing room before the next prompt
         self._nudge()
 
-    def note(self, message: str) -> None:
+    @renders_block("error")
+    def error_block(
+        self,
+        message: str,
+        *,
+        source: str = "",
+        severity: str = "error",
+        title: str | None = None,
+        glyph_key: str | None = None,
+        footer: str = "",
+    ) -> None:
+        """Render a unified borderless ``error`` block (danger or warning) with 1-col glyph and Copyable header."""
+        from webbee.expand import Copyable
+
+        lang = self._ui_lang()
+        clean_msg = _clean(message).replace("\r\n", "\n").replace("\r", "\n").replace("\t", "    ").strip()
+        clean_src = _clean(source).strip()
+        clean_footer = _clean(footer).strip()
+
+        is_warn = severity == "warning"
+        accent_role = "warning" if is_warn else "danger"
+        border_role = "warning_border" if is_warn else "danger_border"
+        g_key = glyph_key or ("warn" if is_warn else "fail")
+        if g_key not in GLYPHS:
+            g_key = "warn" if is_warn else "fail"
+        head_title = _clean(title).strip() if title else i18n.t("warning_title" if is_warn else "error_title", lang=lang)
+        ts = self._wall_hms()
+        meta = f"{clean_src} · {ts}" if clean_src else ts
+
+        header = GridHeader(
+            block_kind="error",
+            title=head_title,
+            glyph_key=g_key,
+            meta=meta,
+            action=f"{GLYPHS['copy']} {i18n.t('copy', lang=lang)}",
+            action_narrow=GLYPHS["copy"],
+            accent_role=accent_role,
+            border_role=border_role,
+        )
+        copy_payload = clean_msg or head_title
+        self.console.print(Copyable(header, copy_payload))
+        if clean_msg:
+            self.console.print(Padding(Text(clean_msg, style=self._style("text")), (0, 0, 0, 4)))
+        if clean_footer:
+            self.console.print(
+                GridFooter(
+                    block_kind="error",
+                    summary=clean_footer,
+                    border_role=border_role,
+                )
+            )
+        self._step_gap = True
+        self._nudge()
+
+    @renders_block("error")
+    def note(
+        self,
+        message: str,
+        *,
+        level: str = "info",
+        source: str = "",
+        title: str | None = None,
+        glyph_key: str | None = None,
+    ) -> None:
+        if level in ("error", "warning"):
+            self.error_block(message, source=source, severity=level, title=title, glyph_key=glyph_key)
+            return
         # _pad (not a "  " prefix) so a wrapped line keeps the gutter — a bare
         # prefix indents only the first visual line and continuations hug the
-        # screen edge.
-        t_now = time.strftime("%H:%M:%S")
+        # screen edge. Uses terminal default text style for dark+light readability.
+        t_now = self._wall_hms()
         self.console.print(_pad(Text.assemble(
-            (f"{t_now} ", "dim grey50"),
-            (_clean(message), _BEE),
+            (f"{t_now} ", self._style("muted")),
+            (_clean(message), self._style("text")),
         )))
         self._nudge()
 
+    @renders_block("error")
     def reconnecting(self, attempt: int, delay: float) -> None:
         """Stream transport down (W1 front-5): attempt>0 arms the toolbar's
         `⟳ reconnecting` state (busy stays true — the steer poller keeps off);
-        attempt==0 clears it, printing ONE honest note when the outage lasted
-        >300s (the 24h/10k durable stream may have trimmed frames past our
+        attempt==0 clears it, printing ONE honest warning block when the outage
+        lasted >300s (the 24h/10k durable stream may have trimmed frames past our
         Last-Event-ID — progress lines may be missing, work is NOT lost)."""
         if attempt:
             if self._reconnect_since is None:
@@ -539,7 +606,14 @@ class RichSink:
             since, self._reconnect_since = self._reconnect_since, None
             self._reconnecting = 0
             if since is not None and self._clock() - since > 300:
-                self.note("⟳ reconnected after a long outage — some progress lines may be missing")
+                lang = self._ui_lang()
+                self.error_block(
+                    i18n.t("reconnected_long_outage", lang=lang),
+                    severity="warning",
+                    title=i18n.t("reconnecting_title", lang=lang),
+                    glyph_key="warn",
+                )
+                return
         self._nudge()
 
     def todos(self, items: list, total: int, done: int) -> None:
@@ -1247,14 +1321,18 @@ class RichSink:
             self.console.print(_pad(line))
             self._nudge()
 
+    @renders_block("error")
     def plan_blocked(self, tool: str) -> None:
         """Plan mode auto-declines writes/destructive. Tell the user WHY and how
         to allow it (Shift+Tab). Autopilot and default never reach this."""
-        self.console.print(Text.assemble(
-            ("  ⛔ plan mode", _BEE),
-            (f" — {tool} blocked. " if tool else " — action blocked. ", "dim"),
-            ("Press Shift+Tab to switch to default or autopilot to allow it.", "dim")))
-        self._nudge()
+        lang = self._ui_lang()
+        clean_tool = _clean(tool).strip() or ("действие" if lang == "ru" else "action")
+        self.error_block(
+            i18n.t("plan_blocked_body", lang=lang, tool=clean_tool),
+            severity="warning",
+            source=i18n.t("plan_mode_source", lang=lang),
+            glyph_key="warn",
+        )
 
     def usage(self, tokens: int, credits: int) -> None:
         # Cumulative frame — trust the server's running totals verbatim.
