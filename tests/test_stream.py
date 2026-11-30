@@ -387,3 +387,49 @@ def test_401_budget_rearms_for_a_later_independent_outage(fake_sse_server):
     assert [f["type"] for f in frames] == ["progress", "final"]
     assert calls == [1, 1]          # TWO successful refreshes, not one-then-verdict
     assert server.connects == 4
+
+
+def test_stream_frames_passes_read_none_timeout_for_shared_httpx_client(monkeypatch):
+    """0.7.39: reusing a shared httpx.AsyncClient (default 10s read timeout)
+    for SSE must pass an explicit per-request httpx.Timeout(read=None) so
+    quiet turns >10s do not trigger ReadTimeout."""
+    import webbee.stream as S
+
+    seen_kwargs = []
+
+    class _ES:
+        async def aiter_sse(self):
+            yield _FakeSSE("1-0", '{"type": "final", "text": "ok"}')
+
+    class _Ctx:
+        async def __aenter__(self):
+            return _ES()
+
+        async def __aexit__(self, *a):
+            return False
+
+    def _capture_connect(client, method, url, headers=None, **kw):
+        seen_kwargs.append(kw)
+        return _Ctx()
+
+    monkeypatch.setattr(S, "aconnect_sse", _capture_connect)
+
+    async def headers():
+        return {"Authorization": "Bearer t"}
+
+    async def _run():
+        async with httpx.AsyncClient(base_url="https://api.example", timeout=10.0) as client:
+            got = []
+            async for frame in stream_frames(client, "s1", headers, start_id="0-0"):
+                got.append(frame)
+                if frame.get("type") == "final":
+                    break
+            return got
+
+    got = asyncio.run(_run())
+    assert [f["type"] for f in got] == ["final"]
+    assert len(seen_kwargs) == 1
+    timeout = seen_kwargs[0].get("timeout")
+    assert isinstance(timeout, httpx.Timeout)
+    assert timeout.read is None
+

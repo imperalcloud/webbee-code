@@ -69,9 +69,12 @@ async def stream_frames(client, session_id: str, headers_provider, *,
         try:
             headers = await headers_provider()          # refresh inside try
             headers["Last-Event-ID"] = last_id
+            sse_kw = {}
+            if isinstance(client, httpx.AsyncClient) and getattr(client.timeout, "read", None) is not None:
+                sse_kw["timeout"] = httpx.Timeout(connect=10.0, read=None, write=10.0, pool=10.0)
             async with aconnect_sse(
                 client, "GET", f"/v1/agent/sessions/{session_id}/stream",
-                headers=headers,
+                headers=headers, **sse_kw,
             ) as event_source:
                 resp = getattr(event_source, "response", None)
                 status = getattr(resp, "status_code", 0) if resp is not None else 0

@@ -325,7 +325,8 @@ class AgentSession:
     so context carries across turns). Persistent signal-based sessions are P3."""
 
     def __init__(self, cfg, token_provider, workspace_root: str, mode: str = "default", intel=None,
-                 shadow=None, slot_id: str = "", model_tier: str = "", imperal_id: str = "") -> None:
+                 shadow=None, slot_id: str = "", model_tier: str = "", imperal_id: str = "",
+                 client=None) -> None:
         self.cfg = cfg
         self.token_provider = token_provider
         self.workspace_root = workspace_root
@@ -345,6 +346,9 @@ class AgentSession:
         # Cached imperal_id avoids a redundant GET /v1/auth/me (~0.9s) before every turn;
         # seeded from Account on first tab and cleared on /logout or /login.
         self._imperal_id: str = str(imperal_id or "")
+        # Optional shared keep-alive httpx.AsyncClient owned by repl.py (0.7.39):
+        # reused across turns/doors without closing so TCP+TLS stays warm.
+        self._client = client
         # W4b T5: "" (tab-1 / the fallback loop's only slot) keeps every turn's
         # POST body byte-identical to before this feature existed -- a later
         # tab's own short slot_id rides the body as `slot`, and the gateway
@@ -413,9 +417,12 @@ class AgentSession:
         if not self.session_id or self.cfg is None or self.token_provider is None:
             return False
         try:
+            import httpx
+
             headers = await self._headers()
-            async with make_client(self.cfg, timeout=15) as client:
-                resp = await client.post(f"/v1/agent/sessions/{self.session_id}/{door}", json=body, headers=headers)
+            async with self._http_client(timeout=15) as client:
+                kw = {"timeout": 15} if isinstance(client, httpx.AsyncClient) else {}
+                resp = await client.post(f"/v1/agent/sessions/{self.session_id}/{door}", json=body, headers=headers, **kw)
             return resp.status_code == 200 and bool((resp.json() or {}).get("ok"))
         except Exception:
             return False
@@ -426,9 +433,12 @@ class AgentSession:
         if not sid or self.cfg is None or self.token_provider is None:
             return None
         try:
+            import httpx
+
             headers = await self._headers()
-            async with make_client(self.cfg, timeout=20) as client:
-                resp = await client.post(f"/v1/agent/sessions/{sid}/jobs/{door}", json=body, headers=headers)
+            async with self._http_client(timeout=20) as client:
+                kw = {"timeout": 20} if isinstance(client, httpx.AsyncClient) else {}
+                resp = await client.post(f"/v1/agent/sessions/{sid}/jobs/{door}", json=body, headers=headers, **kw)
             got = resp.json() if resp.status_code == 200 else None
             return got if isinstance(got, dict) else None
         except Exception:
@@ -564,7 +574,8 @@ class AgentSession:
                                      shadow=self._shadow,
                                      client_factory=self._file_client_factory())
 
-        body = {"user_id": imperal_id, "task": task, "coding_context": coding_context}
+        body = {"user_id": imperal_id, "task": task, "coding_context": coding_context,
+                "start_now": True}
         if surface:
             # Liveness v2 §B: an idle-steer pickup carries the queued item's
             # origin surface so the kernel adopts it start-path (provenance +
@@ -587,9 +598,10 @@ class AgentSession:
             body["goal"] = goal
 
         headers = await self._headers()
-        async with make_client(self.cfg, timeout=60) as client:     # keepalive: a slept socket dies, never hangs
+        async with self._http_client(timeout=60) as client:         # keepalive: reuse shared pool or scoped client
+            _post_kw = {"timeout": 60.0} if isinstance(client, httpx.AsyncClient) else {}
             resp = await _transient_retry(lambda: client.post(
-                "/v1/agent/sessions", json=body, headers=headers))
+                "/v1/agent/sessions", json=body, headers=headers, **_post_kw))
             resp.raise_for_status()
             _sess = resp.json()
             session_id = _sess["session_id"]
@@ -629,7 +641,7 @@ class AgentSession:
         executor = LocalToolExecutor(self.workspace_root, indexer=self._intel,
                                      shadow=self._shadow,
                                      client_factory=self._file_client_factory())
-        async with make_client(self.cfg, timeout=60) as client:     # keepalive: a slept socket dies, never hangs
+        async with self._http_client(timeout=60) as client:         # keepalive: reuse shared pool or scoped client
             return await self._serve_stream(sink, client, session_id, start_id, task_id,
                                             executor, marathon=marathon)
 
@@ -1360,6 +1372,22 @@ class AgentSession:
         except Exception:
             pass
 
+    def _http_client(self, *, timeout: float = 60.0):
+        """Yield the injected keep-alive client without closing it, or open a
+        scoped client for callers/tests that did not supply one."""
+        from contextlib import asynccontextmanager
+
+        @asynccontextmanager
+        async def _scope():
+            shared = getattr(self, "_client", None)
+            if shared is not None:
+                yield shared
+                return
+            async with make_client(self.cfg, timeout=timeout) as client:
+                yield client
+
+        return _scope()
+
     async def stop(self) -> None:
         """P5g: server-side stop for Esc/Ctrl-C. Posts a cancel for the
         in-flight turn so the kernel tears down server-side (not just the
@@ -1372,12 +1400,18 @@ class AgentSession:
         if not self.session_id:
             return
         try:
-            import httpx
-
             headers = await self._headers()
-            async with httpx.AsyncClient(base_url=self.cfg.api_url, timeout=10) as client:
-                await client.post(
+            shared = getattr(self, "_client", None)
+            if shared is not None:
+                await shared.post(
                     f"/v1/agent/sessions/{self.session_id}/cancel", headers=headers,
                 )
+            else:
+                import httpx
+
+                async with httpx.AsyncClient(base_url=self.cfg.api_url, timeout=10) as client:
+                    await client.post(
+                        f"/v1/agent/sessions/{self.session_id}/cancel", headers=headers,
+                    )
         except Exception:
             pass

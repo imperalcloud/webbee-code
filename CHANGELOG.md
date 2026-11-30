@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.39
+
+* Direct turn start: send `"start_now": true` in `POST /v1/agent/sessions` so the gateway starts the workflow immediately instead of waiting for the first SSE connect (backward-compatible with older gateways).
+* Shared keep-alive HTTP client in `AgentSession`: reuse the REPL's shared `httpx.AsyncClient` across `POST /v1/agent/sessions`, SSE streaming (with per-request `read=None` timeout), tool ack/result, mode switch, and stop to eliminate repeated TCP+TLS handshakes.
+
 ## 0.7.38
 
 * First-words latency in turn footer: displays time to first visible words (`first X.Xs` / `отклик X.Xс`, compact `X.Xs/Y.Ys` on narrow terminals) alongside total turn duration, triggered by the first inline Guide remark or `answer_delta` chunk.

@@ -1018,10 +1018,12 @@ def test_run_omits_slot_key_when_slot_id_empty(monkeypatch):
 
 
 def test_run_body_keys_identical_to_legacy_when_slot_id_empty(monkeypatch):
-    # Byte-identical pin (plan T5 item 2): with slot_id="" the body has
-    # EXACTLY the keys a 0.3.21 client's plain typed turn produced.
+    # Byte-identical pin (plan T5 item 2) + 0.7.39 direct-start opt-in:
+    # with slot_id="" the body has no "slot" key and explicitly carries
+    # "start_now": True so the gateway starts the workflow in POST.
     body = _run_turn_capture_body(monkeypatch)
-    assert set(body.keys()) == {"task", "user_id", "coding_context", "steer_iid"}
+    assert set(body.keys()) == {"task", "user_id", "coding_context", "steer_iid", "start_now"}
+    assert body["start_now"] is True
 
 
 def test_run_threads_slot_into_session_post_body(monkeypatch):
@@ -1956,3 +1958,96 @@ def test_agent_session_caches_imperal_id_and_clears_on_reset(monkeypatch):
     sess.clear_identity()
     assert asyncio.run(sess._resolve_imperal_id()) == "imp_u_2"
     assert len(calls) == 2
+
+
+def test_agent_session_reuses_shared_keepalive_client_without_closing(monkeypatch):
+    import httpx
+    import imperal_mcp.client as ic
+    import webbee.session as S
+    import webbee.stream as ST
+
+    monkeypatch.setattr(S, "build_coding_context", lambda root, intel=None: {
+        "cwd": root, "git": "", "tree": "", "repo_key": "x", "repo_root": root,
+    })
+
+    class _FakeImperalClient:
+        def __init__(self, cfg, token_provider):
+            pass
+
+        async def whoami(self):
+            return "user-1"
+
+    monkeypatch.setattr(ic, "ImperalClient", _FakeImperalClient)
+
+    def _forbidden_make_client(*a, **kw):
+        raise AssertionError("make_client should not be called when shared client is provided")
+
+    monkeypatch.setattr(S, "make_client", _forbidden_make_client)
+
+    posts = []
+    stream_clients = []
+
+    class _Resp:
+        status_code = 200
+        def raise_for_status(self):
+            return None
+        def json(self):
+            return {"session_id": "s-shared", "last_id": "0-0"}
+
+    class _SharedClient:
+        def __init__(self):
+            self.closed = False
+            self.exited = False
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            self.exited = True
+
+        async def aclose(self):
+            self.closed = True
+
+        async def post(self, url, **kw):
+            posts.append((url, kw))
+            return _Resp()
+
+    async def _fake_stream(client, sid, headers, start_id="0-0", **_kw):
+        stream_clients.append(client)
+        yield {"type": "final", "text": "done"}
+
+    monkeypatch.setattr(ST, "stream_frames", _fake_stream)
+
+    class _Sink:
+        def __getattr__(self, _name):
+            return lambda *a, **kw: None
+
+    async def _tok():
+        return "tok"
+
+    class _Cfg:
+        api_url = "https://api.example"
+
+    shared = _SharedClient()
+    sess = S.AgentSession(_Cfg(), _tok, ".", imperal_id="user-1", client=shared)
+    asyncio.run(sess.run("hi", _Sink()))
+    asyncio.run(sess.stop())
+
+    assert not shared.closed
+    assert not shared.exited
+    assert stream_clients == [shared]
+    post_urls = [u for u, _ in posts]
+    assert "/v1/agent/sessions" in post_urls
+    assert "/v1/agent/sessions/s-shared/cancel" in post_urls
+    start_body = dict(posts[0][1]["json"])
+    assert start_body["start_now"] is True
+
+    # Real httpx.AsyncClient also stays open across _http_client scopes
+    async def _check_real_httpx():
+        async with httpx.AsyncClient(base_url="https://api.example", timeout=10.0) as real_client:
+            s2 = S.AgentSession(_Cfg(), _tok, ".", imperal_id="user-1", client=real_client)
+            async with s2._http_client(timeout=60.0) as c:
+                assert c is real_client
+            assert not real_client.is_closed
+
+    asyncio.run(_check_real_httpx())

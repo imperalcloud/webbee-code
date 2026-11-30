@@ -812,7 +812,8 @@ async def _check_update_bg(update_state: dict, *, invalidate=None,
 
 async def _finish_slot(cfg, token_provider, workspace, mode, *, resources: WorkspaceResources,
                        agent_factory, intel_factory, shadow_factory, pane, sink, first: bool,
-                       account, slot_id: str = "", label: "str | None" = None) -> "tuple[SessionSlot, int]":
+                       account, slot_id: str = "", label: "str | None" = None,
+                       shared_client=None) -> "tuple[SessionSlot, int]":
     """Shared tail of slot construction -- the dock's `_make_session_slot` AND
     the headless fallback loop both fall into this once they have their own
     pane (or None, fallback has no dock) + sink: resolve/boot the per-
@@ -836,6 +837,8 @@ async def _finish_slot(cfg, token_provider, workspace, mode, *, resources: Works
     bundle = await _resources_bundle(cfg, workspace, resources, intel_factory, shadow_factory)
     factory = _resolve_agent_factory(agent_factory, bundle)
     agent = factory(cfg, token_provider, workspace, mode)
+    if shared_client is not None and getattr(agent, "_client", None) is None:
+        agent._client = shared_client
     agent.slot_id = slot_id
     _acct_iid = str(getattr(account, "imperal_id", "") or "")
     if _acct_iid and not getattr(agent, "_imperal_id", ""):
@@ -1006,7 +1009,8 @@ async def _make_session_slot(cfg, token_provider, workspace, mode, *, resources:
                                         resources=resources, agent_factory=agent_factory,
                                         intel_factory=intel_factory, shadow_factory=shadow_factory,
                                         pane=pane, sink=sink, first=first, account=account,
-                                        slot_id=slot_id, label=label)
+                                        slot_id=slot_id, label=label,
+                                        shared_client=shared_client)
     slot.instance_lock = lock
     if lock_note:
         sink.note(lock_note)
@@ -2433,7 +2437,7 @@ async def run_repl(cfg, mode: str = "default", *, once: bool = False, sink=None,
             cfg, token_provider, workspace, mode, resources=resources,
             agent_factory=agent_factory, intel_factory=intel_factory,
             shadow_factory=shadow_factory, pane=None, sink=sink,
-            first=True, account=account)
+            first=True, account=account, shared_client=shared_client)
         slots.add(fallback_slot)
         _spawn_slot_poller(fallback_slot)
     try:
