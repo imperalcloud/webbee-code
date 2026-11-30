@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.7.37
+
+* Inline Guide speech (`guide_inline`): renders live Guide remarks (`opening`, `beat`, `ack_steer`) directly inside the
+  turn feed in Webbee's signature gold (`#bf8000`) instead of burying them in the bottom toolbar, with clean fallback
+  promotion of live `answer_delta` lead-ins on older kernels.
+* Brand gold & semantic tier/mode palette: restored Webbee gold (`#bf8000`) for brand headers and welcome banner while
+  keeping orange (`#ea580c`) strictly for `warning` / waiting-on-you items; tinted thoughts, step lines, and turn footer
+  provenance badges (`Guide` / `Smart` / `SuperSmart` / `UltraSmart`) by active model tier, tinted the user echo `❯`
+  arrow by active execution mode (`default` / `plan` / `autopilot`), and surfaced inline elapsed time on slow steps (`>= 2s`).
+* Parallel tool ack decoupling & faster `view_image`: decoupled tool execution from the SSE ack loop so concurrent
+  read-tier calls never starve sibling acks, and skipped redundant `read_native` extraction in `view_image` when sending
+  native vision images.
+* Localization & timestamp polish: localized Russian footer credit units (`кр`) and preserved full `HH:MM:SS` timestamps
+  in agent card headers.
+
 ## 0.7.36
 
 * Unified terminal grid (`terminal-grid-v2`): every transcript message now renders on one borderless 7-block grid
