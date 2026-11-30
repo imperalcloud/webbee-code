@@ -837,6 +837,9 @@ async def _finish_slot(cfg, token_provider, workspace, mode, *, resources: Works
     factory = _resolve_agent_factory(agent_factory, bundle)
     agent = factory(cfg, token_provider, workspace, mode)
     agent.slot_id = slot_id
+    _acct_iid = str(getattr(account, "imperal_id", "") or "")
+    if _acct_iid and not getattr(agent, "_imperal_id", ""):
+        agent._imperal_id = _acct_iid
     # webbee-code-model-tier-slash-command-v1: resume this repo's remembered
     # tier (git-remote-keyed, same cache dir/convention as mode_store) --
     # "" (no file / never chosen) means "server admin default", same as
@@ -1329,6 +1332,10 @@ async def run_repl(cfg, mode: str = "default", *, once: bool = False, sink=None,
                         return "continue"
                     email = "(signed in)"          # the tokens are saved: only what came after them failed
                 state["logged_in"] = True
+                for _s in slots.slots:
+                    _ag = getattr(_s, "agent", None)
+                    if _ag is not None and hasattr(_ag, "clear_identity"):
+                        _ag.clear_identity()
                 _say(slot, f"Signed in as {email}.")
                 # what boot filled while signed out (Home's account, wallet, sessions) is filled again now, not after
                 # its 5-minute staleness
@@ -1339,6 +1346,10 @@ async def run_repl(cfg, mode: str = "default", *, once: bool = False, sink=None,
             if res.action == "logout":
                 await auth.logout(cfg)
                 state["logged_in"] = False
+                for _s in slots.slots:
+                    _ag = getattr(_s, "agent", None)
+                    if _ag is not None and hasattr(_ag, "clear_identity"):
+                        _ag.clear_identity()
                 _say(slot, "Signed out, local credentials removed.")
                 return "continue"
             if res.action == "sessions":

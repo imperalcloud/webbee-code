@@ -325,7 +325,7 @@ class AgentSession:
     so context carries across turns). Persistent signal-based sessions are P3."""
 
     def __init__(self, cfg, token_provider, workspace_root: str, mode: str = "default", intel=None,
-                 shadow=None, slot_id: str = "", model_tier: str = "") -> None:
+                 shadow=None, slot_id: str = "", model_tier: str = "", imperal_id: str = "") -> None:
         self.cfg = cfg
         self.token_provider = token_provider
         self.workspace_root = workspace_root
@@ -342,6 +342,9 @@ class AgentSession:
         self._executor = None  # the running turn's LocalToolExecutor -- stop() kills its commands
         self._intel = intel  # IntelService, or None (base install / boot failure)
         self._shadow = shadow  # ShadowGit, or None (git unavailable / boot failure)
+        # Cached imperal_id avoids a redundant GET /v1/auth/me (~0.9s) before every turn;
+        # seeded from Account on first tab and cleared on /logout or /login.
+        self._imperal_id: str = str(imperal_id or "")
         # W4b T5: "" (tab-1 / the fallback loop's only slot) keeps every turn's
         # POST body byte-identical to before this feature existed -- a later
         # tab's own short slot_id rides the body as `slot`, and the gateway
@@ -504,13 +507,24 @@ class AgentSession:
         changed the label in the terminal and nothing else."""
         return await self._post_switch("tier", {"tier": tier})
 
+    def clear_identity(self) -> None:
+        """Drop cached imperal_id (called on /logout or /login)."""
+        self._imperal_id = ""
+
+    async def _resolve_imperal_id(self) -> str:
+        if self._imperal_id:
+            return self._imperal_id
+        from imperal_mcp.client import ImperalClient
+        iid = await ImperalClient(self.cfg, self.token_provider).whoami()
+        self._imperal_id = str(iid or "")
+        return self._imperal_id
+
     async def run(self, task: str, sink, *, marathon: bool = False, goal: str = "",
                   surface: str = "", steer_iid: str = "") -> str:
         import httpx
         from uuid import uuid4
 
         from webbee.tools import LocalToolExecutor
-        from imperal_mcp.client import ImperalClient
 
         # FIX1 (W1 final review): every turn-start POST needs a stable dedup
         # key. A typed turn mints its own (steer_iid arrives empty); a steer
@@ -545,7 +559,7 @@ class AgentSession:
             root = coding_context.get("repo_root") or coding_context.get("cwd") or self.workspace_root
             verify_cmd = await asyncio.to_thread(detect_verify_cmd, root)
             coding_context = {**coding_context, "verify_cmd": verify_cmd}
-        imperal_id = await ImperalClient(self.cfg, self.token_provider).whoami()
+        imperal_id = await self._resolve_imperal_id()
         executor = LocalToolExecutor(self.workspace_root, indexer=self._intel,
                                      shadow=self._shadow,
                                      client_factory=self._file_client_factory())
@@ -705,6 +719,8 @@ class AgentSession:
         _last_own = loop.time()             # M7: the turn's own last activity
         _quiet_noted = False
         _held_final = ""                    # the newest answer of a marathon turn, shown if a stop follows it
+        _held_answered_by = ""
+        _held_model_tier = ""
         self.last_end = ""                  # how this turn ended, once the kernel says it
         _got_final = False                  # True once a terminal final/marathon_complete arrived
         _answer_turn_seq = None             # latest turn_seq seen on answer_delta frames
@@ -1107,6 +1123,8 @@ class AgentSession:
                     # does not say): a question waits for the person's reply -- the dock shows it as such
                     self.last_end = str(frame.get("end") or "")
                     setattr(sink, "_awaits_reply", bool(frame.get("awaits_reply")) or self.last_end == "question")
+                    setattr(sink, "_answered_by", str(frame.get("answered_by") or _held_answered_by or "").strip())
+                    setattr(sink, "_final_model_tier", str(frame.get("model_tier") or _held_model_tier or "").strip())
                     _raw_kn = frame.get("kernel_notes")
                     setattr(
                         sink,
@@ -1181,6 +1199,8 @@ class AgentSession:
                             except Exception:
                                 pass
                         self.last_end = str(frame.get("end") or "brake")       # a pause is the kernel's stop
+                        setattr(sink, "_answered_by", str(frame.get("answered_by") or _held_answered_by or "").strip())
+                        setattr(sink, "_final_model_tier", str(frame.get("model_tier") or _held_model_tier or "").strip())
                         # the answer delivered before the stop is the turn's text: the person reads it under the
                         # stop line ("" only when the kernel sent none)
                         return _held_final
@@ -1195,6 +1215,10 @@ class AgentSession:
                         # read of why the work stopped -- it was dropped, and the stop showed as one line with
                         # nothing under it (live 2026-11-19: nine stops, each answered by a bare "continue")
                         clear_answer_delta(sink)
+                        if frame.get("text") or "answered_by" in frame:
+                            _held_answered_by = str(frame.get("answered_by") or "").strip()
+                        if frame.get("text") or "model_tier" in frame:
+                            _held_model_tier = str(frame.get("model_tier") or "").strip()
                         _held_final = (_tag + str(frame.get("text") or "")) if frame.get("text") else _held_final
                         continue
                     # I-VISIBLE-ASSISTANT-QUESTION: stash the kernel's own

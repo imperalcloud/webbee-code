@@ -14,6 +14,7 @@ class Account:
     dev_tier: str = ""
     member_since: str = ""
     lang: str = ""
+    imperal_id: str = ""
 
 
 def _fmt_month(iso: str) -> str:
@@ -101,4 +102,5 @@ async def fetch_account(cfg, token_provider, *, get=None) -> Account:
         dev_tier=str(dev.get("tier", "") or attrs.get("developer_tier", "") or ""),
         member_since=_fmt_month(str(me.get("created_at", "") or dev.get("registered_at", "") or "")),
         lang=str(raw_lang or ""),
+        imperal_id=str(me.get("imperal_id") or me.get("id") or ""),
     )

@@ -623,6 +623,8 @@ class RichSink:
     def begin_turn(self) -> None:
         self._tools = 0
         self._started = self._clock()
+        self._first_words_at: float | None = None
+        self._last_first_words_s: float | None = None
         self._current = ""
         self._pending = ("", "")
         self.tokens = 0        # per-turn live counters (usage frames are per-turn cumulative)
@@ -724,6 +726,12 @@ class RichSink:
             self.console.print(Copyable(header, final_text.strip()))
             self.console.print(Padding(Markdown(final_text), (0, 0, 0, 4)))
         elapsed = self._elapsed()
+        _first_at = getattr(self, "_first_words_at", None)
+        self._first_words_at = None
+        _first_s: float | None = None
+        if _first_at is not None and self._started is not None:
+            _first_s = max(0.0, min(elapsed, float(_first_at) - float(self._started)))
+        self._last_first_words_s = _first_s
         self.session_tokens += self.tokens
         self.session_credits += self.credits
         elapsed_str = i18n.fmt_elapsed(elapsed, lang=lang)
@@ -738,8 +746,13 @@ class RichSink:
             else ""
         )
 
-        wide_parts = [elapsed_str, actions_wide, tok_str]
-        narrow_parts = [elapsed_str, actions_narrow, tok_str]
+        if _first_s is not None:
+            first_str = i18n.fmt_elapsed(_first_s, lang=lang)
+            wide_parts = [i18n.t("footer_first_words", lang=lang, first=first_str), elapsed_str, actions_wide, tok_str]
+            narrow_parts = [f"{first_str}/{elapsed_str}", actions_narrow, tok_str]
+        else:
+            wide_parts = [elapsed_str, actions_wide, tok_str]
+            narrow_parts = [elapsed_str, actions_narrow, tok_str]
         if cr_str:
             wide_parts.append(cr_str)
             narrow_parts.append(cr_str)
@@ -1224,6 +1237,8 @@ class RichSink:
         clean = _clean(text).strip()
         if not clean:
             return
+        if getattr(self, "_first_words_at", None) is None and getattr(self, "_started", None) is not None:
+            self._first_words_at = self._clock()
         seen = getattr(self, "_guide_lines_seen", None)
         if not isinstance(seen, list):
             seen = []
@@ -1286,6 +1301,8 @@ class RichSink:
         clean = _clean(text)
         if not clean:
             return
+        if clean.strip() and getattr(self, "_first_words_at", None) is None and getattr(self, "_started", None) is not None:
+            self._first_words_at = self._clock()
         self._live_answer += clean
         pane = self._output_pane()
         if pane is not None:

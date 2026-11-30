@@ -1225,6 +1225,53 @@ def test_kernel_card_copyable_and_reflows_60_80_120(monkeypatch):
         assert len(headers) == 1 and cell_len(headers[0]) == w
 
 
+def test_guide_k89_k92_and_first_words_footer_geometry_60_80_120():
+    """Golden geometry for k89-k92 inline Guide phases (opening/beat/ack_steer) + first-words footer across 60/80/120, ru/en, truecolor/ansi16/none."""
+    for lang in ("ru", "en"):
+        for width in (60, 80, 120):
+            for cmode in ("truecolor", "ansi16", "none"):
+                sink, buf = _make_sink(
+                    width=width,
+                    lang=lang,
+                    mode=cmode,
+                    clock_vals=(100.0, 100.6, 101.0, 101.5, 112.4),
+                )
+                sink.begin_turn()
+                sink.guide_say(
+                    "Открываю проект и проверяю тесты." if lang == "ru" else "Opening project and checking tests.",
+                    phase="opening",
+                )
+                sink.tool_start("read_file", {"path": "webbee/pyproject.toml"})
+                sink.tool_result("read_file", True, "0.7.37")
+                sink.guide_say(
+                    "Нашла нужную ветку, проверяю подвал." if lang == "ru" else "Found the branch, checking footer.",
+                    phase="beat",
+                )
+                sink.guide_say(
+                    "Учла уточнение по марафону." if lang == "ru" else "Noted the marathon clarification.",
+                    phase="ack_steer",
+                )
+                sink.usage(2400, 0.03)
+                sink._answered_by = "supersmart"
+                sink._final_model_tier = "supersmart"
+                sink.end_turn("Всё проверено." if lang == "ru" else "All verified.")
+
+                out = _strip_ansi(buf.getvalue())
+                _assert_grid_geometry(out, width)
+                lines = [ln for ln in out.splitlines() if ln.strip()]
+                footer = next(ln for ln in reversed(lines) if ln.startswith("  ─ ") and "SuperSmart" in ln)
+                if width <= 68:
+                    assert "/" in footer
+                else:
+                    assert ("отклик " if lang == "ru" else "first ") in footer
+                if lang == "ru":
+                    assert "приняла" in out
+                    for leak in _EN_LEAKS_IN_RU:
+                        assert leak not in out, f"EN leak {leak!r} in RU output at width={width}"
+                else:
+                    assert "got it" in out
+
+
 def test_final_block_kinds_guard_every_renderer_and_zero_panel():
     import inspect
     import webbee.blocks as blocks_mod

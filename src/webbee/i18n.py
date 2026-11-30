@@ -101,6 +101,7 @@ _CATALOG: dict[str, dict[str, str]] = {
         "footer_tokens": "{tokens} tok",
         "footer_credits": "{credits} cr",
         "footer_session": "session {tokens} tok",
+        "footer_first_words": "first {first}",
         "duration_ms": "{ms}ms",
         "duration_s": "{s}s",
         # Welcome banner
@@ -222,6 +223,7 @@ _CATALOG: dict[str, dict[str, str]] = {
         "footer_tokens": "{tokens} ток",
         "footer_credits": "{credits} кр",
         "footer_session": "сессия {tokens} ток",
+        "footer_first_words": "отклик {first}",
         "duration_ms": "{ms}мс",
         "duration_s": "{s}с",
         # Welcome banner

@@ -351,3 +351,287 @@ def test_agent_session_advertises_guide_inline_and_dispatches_guide_and_final_me
     assert getattr(sink, "_active_tier", "") == "ultrasmart"
     assert getattr(sink, "_answered_by", "") == "ultrasmart"
     assert getattr(sink, "_final_model_tier", "") == "ultrasmart"
+
+
+def test_k89_early_opening_before_usage_and_first_words_footer():
+    """k89: early guide(opening) arrives before usage/tools and populates first-words time in footer."""
+    from rich.console import Console
+    import io
+    from webbee.render import RichSink
+
+    now = [100.0]
+
+    def _clk():
+        return now[0]
+
+    # Wide RU: shows both "первые слова 0.6с" and total "12.4с"
+    buf_ru = io.StringIO()
+    con_ru = Console(file=buf_ru, width=100, force_terminal=True, color_system="truecolor")
+    sink_ru = RichSink(console=con_ru, live_enabled=False, lang="ru", clock=_clk, time_fn=lambda: "12:00:00")
+    sink_ru.begin_turn()
+    now[0] = 100.6
+    sink_ru.guide_say("Смотрю конфигурацию и тесты.", phase="opening")
+    now[0] = 103.0
+    sink_ru.usage(1200, 0.02)
+    sink_ru.tool_start("read_file", {"path": "webbee/pyproject.toml"})
+    sink_ru.tool_result("read_file", True, "ok")
+    now[0] = 112.4
+    sink_ru.end_turn("Проверила конфиг.")
+    out_ru = buf_ru.getvalue()
+    assert "Смотрю конфигурацию и тесты." in out_ru
+    assert "отклик 0.6с" in out_ru
+    assert "12.4с" in out_ru
+    assert sink_ru._last_first_words_s == pytest.approx(0.6, abs=1e-3)
+
+    # Wide EN (100 cols): "first 0.6s" + "12.4s"
+    now[0] = 150.0
+    buf_en_w = io.StringIO()
+    con_en_w = Console(file=buf_en_w, width=100, force_terminal=True, color_system="truecolor")
+    sink_en_w = RichSink(console=con_en_w, live_enabled=False, lang="en", clock=_clk, time_fn=lambda: "12:00:00")
+    sink_en_w.begin_turn()
+    now[0] = 150.6
+    sink_en_w.guide_say("Checking config now.", phase="opening")
+    now[0] = 162.4
+    sink_en_w.end_turn("Done.")
+    out_en_w = buf_en_w.getvalue()
+    assert "first 0.6s" in out_en_w
+    assert "12.4s" in out_en_w
+
+    # Narrow EN (60 cols): compact "0.6s/12.4s"
+    now[0] = 200.0
+    buf_en = io.StringIO()
+    con_en = Console(file=buf_en, width=60, force_terminal=True, color_system="truecolor")
+    sink_en = RichSink(console=con_en, live_enabled=False, lang="en", clock=_clk, time_fn=lambda: "12:00:00")
+    sink_en.begin_turn()
+    now[0] = 200.6
+    sink_en.guide_say("Checking config now.", phase="opening")
+    now[0] = 212.4
+    sink_en.end_turn("Done.")
+    out_en = buf_en.getvalue()
+    assert "0.6s/12.4s" in out_en
+
+
+def test_k91_beat_between_steps_and_consecutive_beats():
+    """k91: beat between tool steps and two distinct beats in a row both render; exact consecutive duplicate is deduped."""
+    sink, pane = _make_pane_sink(width=90, lang="ru")
+    sink.begin_turn()
+    sink.guide_say("Открываю файлы модуля.", phase="opening")
+    sink.tool_start("read_file", {"path": "a.py"})
+    sink.tool_result("read_file", True, "ok")
+    sink.guide_say("Нашла расхождение в контракте, проверяю вызывающий код.", phase="beat")
+    sink.guide_say("Сверила второй модуль — причина подтвердилась.", phase="beat")
+    sink.guide_say("Сверила второй модуль — причина подтвердилась.", phase="beat")  # exact dup ignored
+    sink.tool_start("bash", {"command": "pytest -q"})
+    sink.tool_result("bash", True, "passed")
+    sink.end_turn("Исправление готово.")
+
+    text = _pane_text(pane)
+    assert text.count("Открываю файлы модуля.") == 1
+    assert text.count("Нашла расхождение в контракте, проверяю вызывающий код.") == 1
+    assert text.count("Сверила второй модуль — причина подтвердилась.") == 1
+    assert text.index("Открываю файлы модуля.") < text.index("Нашла расхождение в контракте, проверяю вызывающий код.")
+    assert text.index("Нашла расхождение в контракте, проверяю вызывающий код.") < text.index("Сверила второй модуль — причина подтвердилась.")
+
+
+def test_k92_ack_steer_phase_and_inject_omits_task_id(monkeypatch):
+    """k92: ack_steer renders localized ack label in RU/EN, and terminal inject payload never sends task_id."""
+    import webbee.thread as WT
+
+    sink_ru, pane_ru = _make_pane_sink(width=90, lang="ru")
+    sink_ru.begin_turn()
+    sink_ru.guide_say("Учла уточнение, добавлю проверку подвала.", phase="ack_steer")
+    out_ru = _pane_text(pane_ru)
+    assert "приняла" in out_ru
+    assert "Учла уточнение, добавлю проверку подвала." in out_ru
+
+    sink_en, pane_en = _make_pane_sink(width=90, lang="en")
+    sink_en.begin_turn()
+    sink_en.guide_say("Got your note, adjusting scope.", phase="ack_steer")
+    out_en = _pane_text(pane_en)
+    assert "got it" in out_en
+    assert "Got your note, adjusting scope." in out_en
+
+    # Verify terminal mid-turn inject payload has no task_id (required by k92 steer_ack_args)
+    captured: list[tuple[str, str, dict]] = []
+
+    class _FakeResp:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"ok": True}
+
+    class _FakeClient:
+        async def request(self, method, path, json=None, headers=None):
+            captured.append((method, path, dict(json or {})))
+            return _FakeResp()
+
+    async def _tok():
+        return "tok"
+
+    class _Cfg:
+        api_url = "https://api.example"
+
+    ok = asyncio.run(WT.inject_to_session(_Cfg(), _tok, "sid-92", "проверь ещё логи", "iid-1", client=_FakeClient()))
+    assert ok is True
+    assert len(captured) == 1
+    method, path, body = captured[0]
+    assert method == "POST"
+    assert path == "/v1/agent/sessions/sid-92/inject"
+    assert body == {"text": "проверь ещё логи", "steer_iid": "iid-1"}
+    assert "task_id" not in body
+
+
+def test_k90_long_guide_reply_600_chars_no_duplicate_and_guide_badge():
+    """k90: long ~620-char direct Guide reply streamed via answer_delta + final renders once without truncation or duplicate."""
+    long_reply = (
+        "Разобрала всю картину по стопке k89–k92 и клиентской части терминала. "
+        "Во-первых, раннее чтение намерения в k89 запускает вступительную реплику Гида параллельно сборке каталога, "
+        "так что пользователь видит живую реакцию ещё до первого шага инструментов. "
+        "Во-вторых, прямой ответ Гида в k90 больше не ограничен короткой фразой и спокойно умещает содержательное "
+        "объяснение с фактами без искусственного обрыва на середине мысли. "
+        "В-третьих, ритмичные отбивки beat в k91 идут прямо в потоке между шагами, а подтверждение уточнения ack_steer "
+        "в k92 мгновенно реагирует на слово пользователя посреди хода. Всё синхронизировано и готово к проверке."
+    )
+    assert len(long_reply) >= 600
+
+    sink, pane = _make_pane_sink(width=90, lang="ru")
+    sink.begin_turn()
+    # Stream chunks via answer_delta, then finish with final answered_by="guide"
+    sink.answer_delta(long_reply[:250])
+    sink.answer_delta(long_reply[250:])
+    sink._answered_by = "guide"
+    sink.end_turn(long_reply)
+
+    text = _pane_text(pane)
+    assert text.count("Разобрала всю картину по стопке k89–k92") == 1
+    assert text.count("Всё синхронизировано и готово к проверке.") == 1
+    assert "Гид" in text
+
+
+def test_marathon_complete_and_paused_propagate_answered_by_and_model_tier(monkeypatch):
+    """AgentSession._serve_stream propagates answered_by and model_tier on marathon_complete (direct and via held final) and marathon_paused."""
+    import httpx
+    import imperal_mcp.client as ic
+    import webbee.stream as ST
+    import webbee.tools as WT
+    from tests.test_session import _FakeCfg
+
+    monkeypatch.setattr(
+        S,
+        "build_coding_context",
+        lambda root, intel=None: {"cwd": root, "git": "", "tree": "", "repo_key": "x", "repo_root": root},
+    )
+
+    class _Imperal:
+        def __init__(self, cfg, token_provider):
+            pass
+
+        async def whoami(self):
+            return "user-1"
+
+    class _Exec:
+        def __init__(self, root, indexer=None, shadow=None, client_factory=None):
+            pass
+
+        def run(self, tool, args):
+            return {"ok": True, "content": "ok"}
+
+    class _Resp:
+        status_code = 200
+        reason_phrase = "OK"
+
+        def __init__(self, body):
+            self._b = body
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return self._b
+
+    class _Client:
+        def __init__(self, *a, **kw):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def post(self, path, headers=None, json=None, **kw):
+            if path == "/v1/agent/sessions":
+                return _Resp({"session_id": "sid-m1", "last_id": "0-0", "task_id": "TM1"})
+            return _Resp({})
+
+    monkeypatch.setattr(ic, "ImperalClient", _Imperal)
+    monkeypatch.setattr(WT, "LocalToolExecutor", _Exec)
+    monkeypatch.setattr(httpx, "AsyncClient", _Client)
+
+    async def _tok():
+        return "tok"
+
+    class _Sink:
+        def guide_say(self, text: str, *, phase: str = "opening") -> None:
+            pass
+
+        def tool_start(self, *a):
+            pass
+
+        def tool_result(self, *a):
+            pass
+
+        def progress(self, *a):
+            pass
+
+        def usage(self, *a):
+            pass
+
+        def foreign_turn(self, *a):
+            pass
+
+    # Case 1: intermediate final carries answered_by="guide", marathon_complete omits it -> must still propagate
+    async def _stream_held(client, session_id, headers_provider, *, start_id="0-0", **_kw):
+        yield {"type": "final", "task_id": "TM1", "text": "Привет от Гида!", "answered_by": "guide"}
+        yield {"type": "marathon_complete", "task_id": "TM1", "text": "Привет от Гида!"}
+
+    monkeypatch.setattr(ST, "stream_frames", _stream_held)
+    sess1 = S.AgentSession(cfg=_FakeCfg(), token_provider=_tok, workspace_root=".", mode="default")
+    sink1 = _Sink()
+    ans1 = asyncio.run(sess1.run("привет", sink1, marathon=True, goal="привет"))
+    assert ans1 == "Привет от Гида!"
+    assert getattr(sink1, "_answered_by", "") == "guide"
+
+    # Case 2: marathon_complete itself carries answered_by & model_tier -> overrides any earlier value
+    async def _stream_direct(client, session_id, headers_provider, *, start_id="0-0", **_kw):
+        yield {"type": "final", "task_id": "TM1", "text": "Шаг 1", "answered_by": "webbeesmart", "model_tier": "webbeesmart"}
+        yield {
+            "type": "marathon_complete",
+            "task_id": "TM1",
+            "text": "Финальный ответ.",
+            "answered_by": "supersmart",
+            "model_tier": "supersmart",
+        }
+
+    monkeypatch.setattr(ST, "stream_frames", _stream_direct)
+    sess2 = S.AgentSession(cfg=_FakeCfg(), token_provider=_tok, workspace_root=".", mode="default")
+    sink2 = _Sink()
+    ans2 = asyncio.run(sess2.run("сделай", sink2, marathon=True, goal="сделай"))
+    assert ans2 == "Финальный ответ."
+    assert getattr(sink2, "_answered_by", "") == "supersmart"
+    assert getattr(sink2, "_final_model_tier", "") == "supersmart"
+
+    # Case 3: marathon_paused preserves held answered_by/model_tier
+    async def _stream_paused(client, session_id, headers_provider, *, start_id="0-0", **_kw):
+        yield {"type": "final", "task_id": "TM1", "text": "Нужен ответ.", "answered_by": "ultrasmart", "model_tier": "ultrasmart"}
+        yield {"type": "marathon_paused", "task_id": "TM1", "reason": "needs_user"}
+
+    monkeypatch.setattr(ST, "stream_frames", _stream_paused)
+    sess3 = S.AgentSession(cfg=_FakeCfg(), token_provider=_tok, workspace_root=".", mode="default")
+    sink3 = _Sink()
+    ans3 = asyncio.run(sess3.run("вопрос", sink3, marathon=True, goal="вопрос"))
+    assert ans3 == "Нужен ответ."
+    assert getattr(sink3, "_answered_by", "") == "ultrasmart"
+    assert getattr(sink3, "_final_model_tier", "") == "ultrasmart"
+

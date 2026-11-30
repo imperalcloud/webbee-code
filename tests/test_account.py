@@ -21,6 +21,7 @@ def test_full_account():
     async def get(path): return data[path]
     a = _run(get)
     assert a.signed_in and a.email == "v@imperal.io" and a.nickname == "notvallium"
+    assert a.imperal_id == "imp_u_1"
     assert a.plan == "pro" and a.plan_status == "active"
     assert a.plan_renews == "2026-08-01"
     assert a.dev_tier == "explorer"
@@ -68,19 +69,11 @@ def test_account_extracts_locale_from_me_and_attributes():
     assert b.signed_in and b.lang == "en_US"
 
 
-def test_account_extracts_locale_from_me_and_attributes():
-    async def get_top(path):
+def test_account_extracts_imperal_id_or_id_fallback():
+    async def get_id(path):
         if path == "/v1/auth/me":
-            return {"email": "v@imperal.io", "locale": "ru-UA", "attributes": {}}
+            return {"id": "imp_u_fallback", "email": "v@imperal.io"}
         raise RuntimeError("404")
 
-    a = _run(get_top)
-    assert a.signed_in and a.lang == "ru-UA"
-
-    async def get_attr(path):
-        if path == "/v1/auth/me":
-            return {"email": "v@imperal.io", "attributes": {"language": "en_US"}}
-        raise RuntimeError("404")
-
-    b = _run(get_attr)
-    assert b.signed_in and b.lang == "en_US"
+    a = _run(get_id)
+    assert a.signed_in and a.imperal_id == "imp_u_fallback"

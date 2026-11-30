@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.38
+
+* First-words latency in turn footer: displays time to first visible words (`first X.Xs` / `отклик X.Xс`, compact `X.Xs/Y.Ys` on narrow terminals) alongside total turn duration, triggered by the first inline Guide remark or `answer_delta` chunk.
+* Complete Guide & tier provenance on marathon turns: preserves `answered_by` and `model_tier` on `marathon_complete` and `marathon_paused` (including held milestone finals), adds localized `ack_steer` header badge (`got it` / `приняла`), and covers `k89`–`k92` flows with unit and golden tests across 60/80/120 columns.
+* Faster turn start (~0.9s saved per turn): extracts `imperal_id` into `Account` from boot `/v1/auth/me`, caches it on `AgentSession`, passes it from slot creation, and clears/refreshes the cache on `/logout` and `/login` instead of issuing a fresh `whoami()` HTTP call on every turn.
+* Dependency bump: requires `imperal-mcp>=0.9.25` and `imperal-sdk[universal-index]>=6.16.0` for structured agent thread parameters (`reply_to`, `about`, `expects`) in `message_session`.
+
 ## 0.7.37
 
 * Inline Guide speech (`guide_inline`): renders live Guide remarks (`opening`, `beat`, `ack_steer`) directly inside the

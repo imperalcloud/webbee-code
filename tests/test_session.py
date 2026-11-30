@@ -1921,3 +1921,38 @@ def test_a_thinking_frame_of_another_surface_is_noted_by_its_parts_too():
     assert _foreign_note({"type": "thinking", "text": "a provider's own reasoning", "kind": "native", "say": ""}) == ""
     assert _foreign_note({"type": "thinking", "text": "learned: a.", "kind": "step", "say": ""}) == "learned: a."
     assert _foreign_note({"type": "thinking", "text": "an old frame"}) == "an old frame"
+
+
+def test_agent_session_caches_imperal_id_and_clears_on_reset(monkeypatch):
+    import imperal_mcp.client as mc
+    import webbee.session as S
+
+    calls = []
+
+    class _FakeClient:
+        def __init__(self, cfg, tp):
+            pass
+
+        async def whoami(self):
+            calls.append(1)
+            return f"imp_u_{len(calls)}"
+
+    monkeypatch.setattr(mc, "ImperalClient", _FakeClient)
+
+    async def _tok():
+        return "tok"
+
+    # Seeded from Account -> zero whoami HTTP calls
+    seeded = S.AgentSession(object(), _tok, ".", imperal_id="imp_u_seeded")
+    assert asyncio.run(seeded._resolve_imperal_id()) == "imp_u_seeded"
+    assert calls == []
+
+    # Unseeded -> fetches once, reuses on subsequent turns, refetches after clear_identity()
+    sess = S.AgentSession(object(), _tok, ".")
+    assert asyncio.run(sess._resolve_imperal_id()) == "imp_u_1"
+    assert asyncio.run(sess._resolve_imperal_id()) == "imp_u_1"
+    assert len(calls) == 1
+
+    sess.clear_identity()
+    assert asyncio.run(sess._resolve_imperal_id()) == "imp_u_2"
+    assert len(calls) == 2
