@@ -233,6 +233,24 @@ class _DialogHarness:
             self.lines.append("".join(row[x].char for x in sorted(row.keys())) if row else "")
         return "\n".join(self.lines)
 
+    def move_to(self, label: str):
+        for y, line in enumerate(self.lines):
+            idx = line.find(label)
+            if idx != -1:
+                row = self.screen.data_buffer.get(y, {})
+                xs = sorted(row.keys())
+                target_x = xs[idx + len(label) // 2]
+                handler = self.mh.mouse_handlers[y][target_x]
+                return handler(
+                    MouseEvent(
+                        position=self.Point(x=target_x, y=y),
+                        event_type=MouseEventType.MOUSE_MOVE,
+                        button=MouseButton.NONE,
+                        modifiers=frozenset(),
+                    )
+                )
+        raise AssertionError(f"Label {label!r} not found in rendered screen:\n" + "\n".join(self.lines))
+
     def click(self, label: str):
         for y, line in enumerate(self.lines):
             idx = line.find(label)
@@ -287,6 +305,20 @@ def test_room_modal_dialog_callbacks():
             rendered = h.render()
             assert "Alpha" in rendered
             assert t("room_new_btn", lang="ru") in rendered
+
+            # Hover over "ведёт" sets button.hover, moving onto "Alpha" label clears hover
+            h.move_to("ведёт")
+            r_hover = h.render()
+            assert "ведёт" in r_hover
+            # Verify the cell style at "ведёт" includes button.hover
+            hover_row_idx = next(y for y, line in enumerate(h.lines) if "ведёт" in line)
+            hover_col = h.lines[hover_row_idx].index("ведёт")
+            hover_xs = sorted(h.screen.data_buffer[hover_row_idx].keys())
+            assert "button.hover" in h.screen.data_buffer[hover_row_idx][hover_xs[hover_col]].style
+
+            h.move_to("Alpha")
+            h.render()
+            assert "button.hover" not in h.screen.data_buffer[hover_row_idx][hover_xs[hover_col]].style
 
             # Click a role button through real rendered MouseHandlers (tests cached widget stability)
             res = h.click("ведёт")

@@ -39,6 +39,15 @@ class HoverButton:
 
     _active_hover_btn: "HoverButton | None" = None
 
+    @classmethod
+    def clear_hover(cls, *, invalidate: bool = True) -> None:
+        if cls._active_hover_btn is not None:
+            cls._active_hover_btn = None
+            if invalidate:
+                app = get_app_or_none()
+                if app is not None:
+                    app.invalidate()
+
     def __init__(
         self,
         text: str,
@@ -77,32 +86,39 @@ class HoverButton:
             dont_extend_width=False,
             dont_extend_height=True,
         )
+        def _on_mouse(mouse_event: MouseEvent):
+            return self._mouse_handler(mouse_event)
+        _on_mouse._is_hover_btn = True  # type: ignore[attr-defined]
+        self._on_mouse = _on_mouse
 
     @property
     def is_hovered(self) -> bool:
         return HoverButton._active_hover_btn is self
 
     def _get_style(self) -> str:
+        if HoverButton._active_hover_btn is self:
+            return "class:button.hover"
         app = get_app_or_none()
         if app is not None and app.layout.has_focus(self):
             return "class:button.focused"
-        if HoverButton._active_hover_btn is self:
-            return "class:button.hover"
         return "class:button"
 
-    def _mouse_handler(self, mouse_event: MouseEvent) -> None:
+    def _mouse_handler(self, mouse_event: MouseEvent):
         app = get_app_or_none()
         if mouse_event.event_type == MouseEventType.MOUSE_MOVE:
             if HoverButton._active_hover_btn is not self:
                 HoverButton._active_hover_btn = self
                 if app is not None:
                     app.invalidate()
+            return None
         elif mouse_event.event_type == MouseEventType.MOUSE_UP:
             HoverButton._active_hover_btn = None
             if self.handler is not None:
                 self.handler()
             if app is not None:
                 app.invalidate()
+            return None
+        return NotImplemented
 
     def _get_text_fragments(self) -> StyleAndTextTuples:
         text_w = get_cwidth(self.text)
@@ -113,10 +129,62 @@ class HoverButton:
         pad_r = " " * (padding - len(pad_l))
 
         full_text = f"{self.left_symbol}{pad_l}{self.text}{pad_r}{self.right_symbol}"
-        return [("", full_text, self._mouse_handler)]
+        return [("", full_text, self._on_mouse)]
 
     def __pt_container__(self) -> Container:
         return self.window
+
+
+class _HoverClearContainer(Container):
+    """Wrap a modal container so MOUSE_MOVE over non-button areas clears button hover."""
+
+    def __init__(self, inner) -> None:
+        from prompt_toolkit.layout.containers import to_container
+
+        self.inner = to_container(inner)
+
+    def reset(self) -> None:
+        self.inner.reset()
+
+    def preferred_width(self, max_available_width: int):
+        return self.inner.preferred_width(max_available_width)
+
+    def preferred_height(self, width: int, max_available_height: int):
+        return self.inner.preferred_height(width, max_available_height)
+
+    def write_to_screen(self, screen, mouse_handlers, write_position, parent_style, erase_bg, z_index) -> None:
+        self.inner.write_to_screen(screen, mouse_handlers, write_position, parent_style, erase_bg, z_index)
+        x0 = write_position.xpos
+        x1 = x0 + write_position.width
+        y0 = write_position.ypos
+        y1 = y0 + write_position.height
+        table = mouse_handlers.mouse_handlers
+        for y in range(y0, y1):
+            row = table.get(y)
+            if row is None:
+                row = {}
+                table[y] = row
+            for x in range(x0, x1):
+                prev = row.get(x)
+                if getattr(prev, "_is_hover_btn", False) or getattr(prev, "_clears_hover", False):
+                    continue
+                def _wrapped(ev, _orig=prev):
+                    if ev.event_type == MouseEventType.MOUSE_MOVE:
+                        HoverButton.clear_hover()
+                    if _orig is not None:
+                        return _orig(ev)
+                    return NotImplemented
+                _wrapped._clears_hover = True  # type: ignore[attr-defined]
+                row[x] = _wrapped
+
+    def is_modal(self) -> bool:
+        return self.inner.is_modal()
+
+    def get_key_bindings(self):
+        return self.inner.get_key_bindings()
+
+    def get_children(self):
+        return [self.inner]
 
 
 def make_clean_button(
@@ -866,10 +934,12 @@ def create_room_dialog(
     cols = app.output.get_size()[1] if (app and app.output) else 80
     dialog_width = Dimension(min=42, max=82, preferred=min(74, max(42, cols - 6)))
 
-    return Dialog(
+    dlg = Dialog(
         title=t("room_modal_title", lang=lang),
         body=body,
         buttons=[],
         width=dialog_width,
         modal=True,
     )
+    dlg.container = _HoverClearContainer(dlg.container)
+    return dlg

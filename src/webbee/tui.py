@@ -2033,10 +2033,11 @@ async def run_session(*, slots, on_line, on_cycle, on_tier_cycle=None,
             if hasattr(app.output, "write_raw"):
                 try:
                     # Re-sync clean hover mode without leaking mouse residue
-                    app.output.write_raw("\x1b[?1003h\x1b[?1006h")
+                    app.output.write_raw("\x1b[?1006h")
                     app.output.flush()
                 except Exception:
                     pass
+        _sync_hover_mode()
         _invalidate()
 
     def _open_file_picker(mouse_event=None):
@@ -2376,7 +2377,7 @@ async def run_session(*, slots, on_line, on_cycle, on_tier_cycle=None,
         app = get_app_or_none()
         if app is None:
             return
-        want = (_a().kind in ("home", "session") and _active_modal.get("dialog") is None)
+        want = (_a().kind in ("home", "session") or _active_modal.get("dialog") is not None)
         if _hover_on["v"] == want:
             return
         out = app.output

@@ -5940,3 +5940,75 @@ def test_badge_cycle_text_and_up_to_date_reserve_the_same_row_width():
                               text_override="up to date")
     text = lambda o: "".join(t for _, t in o)
     assert len(text(out_v)) == len(text(out_u)) == 60
+
+
+def test_modal_open_and_close_restores_mouse_tracking():
+    from prompt_toolkit.application import create_app_session
+    from prompt_toolkit.input import create_pipe_input
+    from prompt_toolkit.output import DummyOutput
+
+    from webbee import tui
+    from webbee.rooms import RoomState
+    from webbee.slots import SessionSlot, SlotManager
+
+    class _TrackingOutput(DummyOutput):
+        def __init__(self):
+            super().__init__()
+            self.raw = []
+
+        def write_raw(self, data: str) -> None:
+            self.raw.append(data)
+
+    async def scenario():
+        out = _TrackingOutput()
+        slot = SessionSlot(kind="other", workspace=".", label="proj",
+                           pane=tui.OutputPane(width=80), sink=_idle_sink(), agent=None)
+        slot.room_state = RoomState(available=True, version=1, rooms=[], in_rooms=[])
+        slots = SlotManager()
+        slots.add(slot)
+        slots.active_idx = 0
+        ui_hooks = {}
+
+        async def on_line(text, s=None): ...
+
+        with create_pipe_input() as pipe:
+            with create_app_session(input=pipe, output=out):
+                task = asyncio.create_task(tui.run_session(
+                    slots=slots, on_line=on_line, on_cycle=lambda: None, ui_hooks=ui_hooks))
+                await asyncio.sleep(0.05)
+
+                out.raw.clear()
+                ui_hooks["open_room"]()
+                await asyncio.sleep(0.05)
+                modal_seq = "".join(out.raw)
+                assert "\x1b[?1003h\x1b[?1006h" in modal_seq
+
+                out.raw.clear()
+                pipe.send_text("\x1b")
+                for _ in range(40):
+                    if "\x1b[?1006h" in "".join(out.raw):
+                        break
+                    await asyncio.sleep(0.05)
+                close_seq = "".join(out.raw)
+                assert "\x1b[?1006h" in close_seq
+                assert "\x1b[?1003l\x1b[?1002h" in close_seq
+
+                # Also verify a normal session tab re-syncs ?1003h on close.
+                slot.kind = "session"
+                out.raw.clear()
+                ui_hooks["open_room"]()
+                await asyncio.sleep(0.05)
+                out.raw.clear()
+                pipe.send_text("\x1b")
+                for _ in range(40):
+                    if "\x1b[?1003h" in "".join(out.raw):
+                        break
+                    await asyncio.sleep(0.05)
+                assert "\x1b[?1003h" in "".join(out.raw)
+
+                pipe.send_text("\x04")
+                ok = await asyncio.wait_for(task, 5)
+        assert ok is True
+
+    asyncio.run(scenario())
+
