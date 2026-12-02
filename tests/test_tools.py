@@ -754,17 +754,44 @@ def test_the_window_asked_is_the_window_read(tmp_path):
 
 
 def test_a_window_of_a_file_already_read_whole_is_only_that_window(tmp_path):
-    """Report 2026-11-07 4.2: 14 windows of one 1605-line file each came back whole -- 14 copies in the context."""
+    """Report 2026-11-07 4.2 + kernel unchanged_since_whole_read (eeb41f1b): a window of an unchanged file
+    carries unchanged_since_whole_read=True and the updated kernel note; a changed file omits both."""
     (tmp_path / "screens.py").write_text("".join(f"line {i}\n" for i in range(1, 1606)))
     ex = LocalToolExecutor(str(tmp_path))
-    ex.run("read_file", {"path": "screens.py"})                             # read whole once
+    whole = ex.run("read_file", {"path": "screens.py"})                  # read whole once
+    assert "unchanged_since_whole_read" not in whole
     again = ex.run("read_file", {"path": "screens.py", "offset": 91, "limit": 90})
     head, body = again["content"].split("\n", 1)
     assert body.splitlines() == [f"line {i}" for i in range(91, 181)]
-    assert "FILES YOU READ" in head and (again["shown_from"], again["shown_to"]) == (91, 180)
+    assert again.get("unchanged_since_whole_read") is True
+    assert "this file has not changed since you read it whole" in head
+    assert "it is whole in FILES YOU READ" not in head
+    assert (again["shown_from"], again["shown_to"]) == (91, 180)
     (tmp_path / "screens.py").write_text("changed\n" * 10)
     after = ex.run("read_file", {"path": "screens.py", "offset": 2, "limit": 3})
-    assert (after["shown_from"], after["shown_to"]) == (2, 4) and "FILES YOU READ" not in after["content"].splitlines()[0]
+    assert (after["shown_from"], after["shown_to"]) == (2, 4)
+    assert "unchanged_since_whole_read" not in after
+    assert "this file has not changed since you read it whole" not in after["content"].splitlines()[0]
+
+
+def test_window_without_prior_whole_read_has_no_unchanged_flag(tmp_path):
+    (tmp_path / "screens.py").write_text("".join(f"line {i}\n" for i in range(1, 100)))
+    ex = LocalToolExecutor(str(tmp_path))
+    r = ex.run("read_file", {"path": "screens.py", "offset": 10, "limit": 5})
+    assert r["ok"] is True
+    assert "unchanged_since_whole_read" not in r
+    assert "this file has not changed since you read it whole" not in r["content"].splitlines()[0]
+
+
+def test_secret_file_window_never_marks_unchanged_since_whole_read(tmp_path):
+    (tmp_path / ".env").write_text("A=1\nB=2\nC=3\nD=4\n")
+    ex = LocalToolExecutor(str(tmp_path))
+    whole = ex.run("read_file", {"path": ".env"})
+    assert whole["ok"] is True and "unchanged_since_whole_read" not in whole
+    win = ex.run("read_file", {"path": ".env", "offset": 2, "limit": 2})
+    assert win["ok"] is True
+    assert "unchanged_since_whole_read" not in win
+    assert "this file has not changed since you read it whole" not in win["content"].splitlines()[0]
 
 
 def test_read_file_without_a_window_auto_caps_a_huge_file(tmp_path):

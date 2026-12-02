@@ -1,5 +1,5 @@
 {
-  "session_id": "marathon-imp_u_tE-J9c_NxX-re2aa014a5ed5",
+  "session_id": "marathon-imp_u_tE-J9c_NxX-re2aa014a5ed5-s1c01bf",
   "before": {
     "GET /v1/agents/rooms": {
       "ok": true,

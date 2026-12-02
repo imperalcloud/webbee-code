@@ -582,10 +582,10 @@ class LocalToolExecutor:
         partial = offset > 0 or limit > 0
         asked = ""
         dropped = None          # the window asked and not applied (a small file is read whole)
-        if partial and self._whole_seen.get(p) == st.st_mtime_ns:
-            asked = (" [you read this file whole before and it has not changed since -- it is whole in "
-                     "FILES YOU READ; here is only the window you asked: search it with grep_code or read a "
-                     "part with read_symbol rather than paging]")
+        unchanged_since_whole = bool(partial and not secret and self._whole_seen.get(p) == st.st_mtime_ns)
+        if unchanged_since_whole:
+            asked = (" [this file has not changed since you read it whole: the kernel keeps it whole for you and "
+                     "shows it again from your next step -- here is the window you asked; no need to page the rest]")
         start = max(offset - 1, 0) if offset > 0 else 0
         if start > n:
             start = n
@@ -620,6 +620,7 @@ class LocalToolExecutor:
                        + "]")
         return {"ok": True, "content": header + "\n" + body,
                 **({"window_applied": False, "asked_window": dropped} if dropped else {}),
+                **({"unchanged_since_whole_read": True} if unchanged_since_whole else {}),
                 "shown_from": start + 1, "shown_to": end,
                 "truncated": (start > 0 or end < n),
                 "total_lines": n, "modified": int(st.st_mtime),

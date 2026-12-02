@@ -263,6 +263,120 @@ def test_repl_room_slash_commands(monkeypatch):
     assert agent.tasks == []
 
 
+def test_room_actions_use_full_slot_session_id_matching_steer(monkeypatch):
+    """Ensure room calls (rooms/of, join, leave) send the exact -s<slot> session id that steer.py polls."""
+    from imperal_mcp.client import ImperalClient
+    from tests.test_repl import FakeAgent, FakeAuth, FakeSessions, FakeSink, _FakeLock, _NoopIntel, _fake_account_fetcher, _lines
+    from webbee import instance_lock as il_mod
+    from webbee import repo as repo_mod
+    from webbee import steer as steer_mod
+    from webbee import thread as thread_mod
+
+    monkeypatch.setattr(repo_mod, "find_repo_root", lambda ws: ws)
+    monkeypatch.setattr(repo_mod, "compute_repo_key", lambda root: "e2aa014a5ed5")
+    monkeypatch.setattr(il_mod, "acquire", lambda repo_key: _FakeLock(held=True))
+
+    async def fake_whoami(self):
+        return "imp_u_test"
+
+    monkeypatch.setattr(ImperalClient, "whoami", fake_whoami)
+
+    room_requests = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET" and request.url.path == "/v1/agents/rooms":
+            return httpx.Response(200, json={"ok": True, "version": 1, "rooms": []})
+        if request.method == "GET" and request.url.path.startswith("/v1/agents/rooms/of/"):
+            sid = request.url.path.split("/v1/agents/rooms/of/", 1)[1]
+            room_requests.append(("of", sid))
+            return httpx.Response(200, json={"ok": True, "version": 1, "in": []})
+        if request.method == "POST" and request.url.path == "/v1/agents/rooms/act":
+            body = json.loads(request.content.decode("utf-8"))
+            room_requests.append((body.get("op"), body.get("session")))
+            return httpx.Response(200, json={"ok": True, "version": 2, "rooms": []})
+        return httpx.Response(404)
+
+    steer_sids = []
+
+    async def fake_fetch_pending_steer(cfg, tp, sid, **kw):
+        steer_sids.append(sid)
+        return {"items": []}
+
+    monkeypatch.setattr(thread_mod, "fetch_pending_steer", fake_fetch_pending_steer)
+
+    created_slots = []
+
+    def make_agent(c, tp, ws, m):
+        ag = FakeAgent()
+        created_slots.append(ag)
+        return ag
+
+    cfg = Config(api_url="http://gw.test", panel_url="http://panel.test")
+    sink = FakeSink()
+
+    async def scenario():
+        async with httpx.AsyncClient(base_url="http://gw.test", transport=httpx.MockTransport(handler)) as mock_client:
+            import webbee.rooms as rooms_mod
+
+            orig_fetch_rooms = rooms_mod.fetch_rooms
+            orig_fetch_sess = rooms_mod.fetch_session_rooms
+            orig_act = rooms_mod.act_room
+
+            monkeypatch.setattr(rooms_mod, "fetch_rooms", lambda c, tp, client=None: orig_fetch_rooms(c, tp, client=mock_client))
+            monkeypatch.setattr(rooms_mod, "fetch_session_rooms", lambda c, tp, sid, client=None: orig_fetch_sess(c, tp, sid, client=mock_client))
+            monkeypatch.setattr(rooms_mod, "act_room", lambda c, tp, *, op, room, version, client=None, **kw: orig_act(c, tp, op=op, room=room, version=version, client=mock_client, **kw))
+
+            await run_repl(
+                cfg, "default", sink=sink,
+                agent_factory=make_agent,
+                read_line=_lines(
+                    "/new",
+                    "/room join test-room-button helps",
+                    "/room leave test-room-button",
+                    "/exit",
+                ),
+                auth=FakeAuth(),
+                account_fetcher=_fake_account_fetcher,
+                sessions_client=FakeSessions(),
+                intel_factory=lambda *a, **kw: _NoopIntel(),
+            )
+
+            assert len(created_slots) == 2
+            slot_id = created_slots[1].slot_id
+            assert slot_id
+
+            # Verify steer.poll_idle_steer uses the exact same sid for this slot
+            auth_obj = FakeAuth()
+            poller_task = asyncio.create_task(
+                steer_mod.poll_idle_steer(
+                    cfg, lambda: auth_obj.ensure_access_token(cfg), workspace=".",
+                    is_busy=lambda: False,
+                    submit=lambda *a: asyncio.sleep(0),
+                    interval=0.01,
+                    slot_id=slot_id,
+                )
+            )
+            await asyncio.sleep(0.05)
+            poller_task.cancel()
+            try:
+                await poller_task
+            except asyncio.CancelledError:
+                pass
+
+            expected_sid = f"marathon-imp_u_test-re2aa014a5ed5-s{slot_id}"
+            assert steer_sids and steer_sids[0] == expected_sid
+
+            join_sids = [sid for op, sid in room_requests if op == "join"]
+            leave_sids = [sid for op, sid in room_requests if op == "leave"]
+            of_sids = [sid for op, sid in room_requests if op == "of"]
+            assert join_sids == [expected_sid]
+            assert leave_sids == [expected_sid]
+            assert expected_sid in of_sids
+            assert all(s.endswith(f"-s{slot_id}") for s in join_sids + leave_sids + of_sids)
+
+    asyncio.run(scenario())
+
+
 def test_agent_tool_list_has_no_room_mutation_tools():
     """Security invariant (team-work-spec-v2 §12.13.1, acceptance criterion г):
     the model/agent tool list must contain NOTHING that reads or mutates orchestra rooms.

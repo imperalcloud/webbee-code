@@ -42,7 +42,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: imperalcloud/imperal-mcp
-          ref: ${{ inputs.mcp_ref || github.event.inputs.mcp_ref || 'os-check' }}
+          ref: ${{ inputs.mcp_ref || github.event.inputs.mcp_ref || 'main' }}
           path: mcp
       - uses: actions/setup-python@v5
         with:
