@@ -1,0 +1,15 @@
+{
+  "session_id": "marathon-imp_u_tE-J9c_NxX-re2aa014a5ed5",
+  "before": {
+    "GET /v1/agents/rooms": {
+      "ok": true,
+      "version": 0,
+      "rooms": []
+    },
+    "GET /v1/agents/rooms/of/{session_id}": {
+      "ok": true,
+      "version": 0,
+      "in": []
+    }
+  }
+}

@@ -120,6 +120,7 @@ class SessionSlot:
                                         # "webbeesmart"|"supersmart"|"ultrasmart" -- see tier_store.py.
                                         # Threaded into coding_context on every turn, mirroring
                                         # how repo_key already rides the same dict.
+    room_state: object | None = None   # orchestra room snapshot (RoomState; kernel is truth)
     git_branch: str = "-"
     history: object | None = None      # prompt_toolkit InMemoryHistory (made in tui task)
     steer_backlog: deque = field(default_factory=deque)   # reserved (W4b)

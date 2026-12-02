@@ -21,8 +21,8 @@ import tempfile
 import time
 from typing import Callable, Optional, Tuple, List
 
-from prompt_toolkit.widgets import Dialog, Label
-from prompt_toolkit.layout.containers import HSplit, Window, Container
+from prompt_toolkit.widgets import Dialog, Label, TextArea
+from prompt_toolkit.layout.containers import HSplit, VSplit, Window, Container
 from prompt_toolkit.layout.controls import FormattedTextControl
 from prompt_toolkit.layout.dimension import Dimension
 from prompt_toolkit.mouse_events import MouseEvent, MouseEventType
@@ -668,4 +668,171 @@ def create_telegram_connect_dialog(
         on_set_remote=on_set_remote or (lambda m: None),
         on_reset_conversation=on_reset_conversation or (lambda: None),
         on_close=on_close or (lambda: None),
+    )
+
+
+def create_room_dialog(
+    state,
+    *,
+    on_join: Callable[[str, str], None],
+    on_leave: Callable[[str], None],
+    on_create: Callable[[str, str], None],
+    on_close: Callable[[], None],
+    on_refresh: Optional[Callable[[], None]] = None,
+    lang: Optional[str] = None,
+) -> Dialog:
+    """Create Orchestra Rooms management dialog (open / join with role / leave).
+
+    Security invariant (team-work-spec-v2 §12.13.1):
+        Buttons invoke human UI callbacks only; nothing here is exposed as a model tool.
+    """
+    from prompt_toolkit.layout.containers import DynamicContainer
+    from webbee.i18n import t
+    from webbee.rooms import ROOM_ROLES, role_label
+
+    view = {"mode": "list", "err": ""}
+    name_field = TextArea(multiline=False, height=1, style="class:dialog.body")
+    goal_field = TextArea(multiline=False, height=1, style="class:dialog.body")
+
+    def _invalidate():
+        app = get_app_or_none()
+        if app is not None:
+            app.invalidate()
+
+    def _do_join(room_id: str, role: str):
+        on_close()
+        on_join(room_id, role)
+
+    def _do_leave(room_id: str):
+        on_close()
+        on_leave(room_id)
+
+    def _do_refresh():
+        if on_refresh is not None:
+            on_refresh()
+        _invalidate()
+
+    def _open_create():
+        view["mode"] = "create"
+        view["err"] = ""
+        name_field.text = ""
+        goal_field.text = ""
+        app = get_app_or_none()
+        if app is not None:
+            try:
+                app.layout.focus(name_field)
+            except Exception:
+                pass
+            app.invalidate()
+
+    def _back_to_list():
+        view["mode"] = "list"
+        view["err"] = ""
+        _invalidate()
+
+    def _submit_create():
+        from webbee.rooms import sanitize_room_id
+        room_name = (name_field.text or "").strip()
+        room_goal = (goal_field.text or "").strip()
+        if not room_name or not sanitize_room_id(room_name):
+            view["err"] = t("room_name_label", lang=lang)
+            _invalidate()
+            return
+        on_close()
+        on_create(room_name, room_goal)
+
+    def _build_list_body() -> Container:
+        rows: List[Container] = []
+        err = str(getattr(state, "error", "") or "").strip()
+        if err:
+            rows.append(Label(text=f"⚠ {err}", style="class:tb.consent"))
+
+        available = getattr(state, "available", None)
+        if available is False:
+            rows.append(Label(text=t("room_unavailable", lang=lang), style="class:dialog.body"))
+            btns = []
+            if on_refresh is not None:
+                btns.append(make_clean_button("↻", handler=_do_refresh, width=6))
+            btns.append(make_clean_button(t("room_close_btn", lang=lang), handler=on_close))
+            rows.append(VSplit(btns, padding=1))
+            return HSplit(rows)
+
+        in_rooms = getattr(state, "in_rooms", None) or []
+        in_by_room = {
+            str(r.get("room") or ""): str(r.get("role") or "")
+            for r in in_rooms
+        }
+        rooms = list(getattr(state, "rooms", None) or [])
+
+        if not rooms:
+            rows.append(Label(text=t("room_empty_list", lang=lang), style="class:dialog.body"))
+        else:
+            for rm in rooms[:10]:
+                rid = str(rm.get("id") or "")
+                rname = str(rm.get("name") or rid or "?")
+                rgoal = str(rm.get("goal") or "").strip()
+                cur_role = in_by_room.get(rid, "")
+                if cur_role:
+                    hdr = f"● {rname} ({role_label(cur_role, lang=lang)})"
+                else:
+                    hdr = f"○ {rname}"
+                if rgoal:
+                    short_goal = rgoal if len(rgoal) <= 36 else rgoal[:35] + "…"
+                    hdr = f"{hdr} — {short_goal}"
+                rows.append(Label(text=hdr, style="class:dialog.body"))
+
+                role_btns = []
+                for r in ROOM_ROLES:
+                    lbl = role_label(r, lang=lang)
+                    btn_text = f"● {lbl}" if cur_role == r else lbl
+                    role_btns.append(
+                        make_clean_button(btn_text, handler=lambda _id=rid, _role=r: _do_join(_id, _role))
+                    )
+                if cur_role:
+                    role_btns.append(
+                        make_clean_button(t("room_leave_btn", lang=lang), handler=lambda _id=rid: _do_leave(_id))
+                    )
+                rows.append(VSplit(role_btns, padding=1))
+
+        footer_btns = [make_clean_button(t("room_new_btn", lang=lang), handler=_open_create)]
+        if on_refresh is not None:
+            footer_btns.append(make_clean_button("↻", handler=_do_refresh, width=6))
+        footer_btns.append(make_clean_button(t("room_close_btn", lang=lang), handler=on_close))
+        rows.append(VSplit(footer_btns, padding=1))
+        return HSplit(rows)
+
+    def _build_create_body() -> Container:
+        rows: List[Container] = [
+            Label(text=t("room_create_title", lang=lang), style="class:home.heading"),
+            Label(text=t("room_name_label", lang=lang), style="class:dialog.body"),
+            name_field,
+            Label(text=t("room_goal_label", lang=lang), style="class:dialog.body"),
+            goal_field,
+        ]
+        if view["err"]:
+            rows.append(Label(text=f"⚠ {view['err']}", style="class:tb.consent"))
+        rows.append(
+            VSplit(
+                [
+                    make_clean_button(t("room_create_btn", lang=lang), handler=_submit_create),
+                    make_clean_button(t("room_back_btn", lang=lang), handler=_back_to_list),
+                    make_clean_button(t("room_close_btn", lang=lang), handler=on_close),
+                ],
+                padding=1,
+            )
+        )
+        return HSplit(rows)
+
+    body = DynamicContainer(lambda: _build_create_body() if view["mode"] == "create" else _build_list_body())
+
+    app = get_app_or_none()
+    cols = app.output.get_size()[1] if (app and app.output) else 80
+    dialog_width = Dimension(min=42, max=82, preferred=min(74, max(42, cols - 6)))
+
+    return Dialog(
+        title=t("room_modal_title", lang=lang),
+        body=body,
+        buttons=[],
+        width=dialog_width,
+        modal=True,
     )

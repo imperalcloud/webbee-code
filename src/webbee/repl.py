@@ -218,7 +218,7 @@ def _slot_ctx(slot: SessionSlot, *, logged_in: bool, slots=None) -> CommandConte
 _HOME_GATED_ACTIONS = frozenset({
     "steps", "step_detail", "checkpoints", "rollback", "notify", "mode",
     "model_tier", "queue", "queue_clear", "queue_drop", "queue_edit",
-    "rename", "attach", "jobs", "job", "background",
+    "rename", "attach", "jobs", "job", "background", "room",
 })
 
 _HOME_GATE_NOTE = "open a session tab first — Ctrl+T or type a task"
@@ -1646,6 +1646,45 @@ async def run_repl(cfg, mode: str = "default", *, once: bool = False, sink=None,
                 arm_glow = getattr(pane, "arm_tier_glow", None) if pane is not None else None
                 if arm_glow is not None:
                     arm_glow()
+            if res.action == "room":
+                from webbee.rooms import ROOM_ROLES, role_label
+                raw_arg = (res.arg or "").strip()
+                if not raw_arg:
+                    open_room_fn = ui_hooks.get("open_room")
+                    if callable(open_room_fn):
+                        open_room_fn()
+                        return "continue"
+                    st = await _room_refresh_slot(slot)
+                    _say(slot, _format_room_status_text(st))
+                    return "continue"
+                rparts = raw_arg.split(None, 2)
+                sub = rparts[0].lower()
+                if sub in ("list", "status"):
+                    st = await _room_refresh_slot(slot)
+                    _say(slot, _format_room_status_text(st))
+                elif sub == "open":
+                    if len(rparts) < 2 or not rparts[1].strip():
+                        _say(slot, "Usage: /room open <name> [goal]")
+                    else:
+                        r_name = rparts[1].strip()
+                        r_goal = rparts[2].strip() if len(rparts) > 2 else ""
+                        await _room_open_slot(slot, r_name, r_goal)
+                elif sub == "join":
+                    jparts = raw_arg.split()
+                    if len(jparts) < 3 or jparts[2].lower() not in ROOM_ROLES:
+                        roles_txt = "|".join(ROOM_ROLES)
+                        _say(slot, f"Usage: /room join <room> <{roles_txt}>")
+                    else:
+                        await _room_join_slot(slot, jparts[1], jparts[2].lower())
+                elif sub == "leave":
+                    lparts = raw_arg.split()
+                    if len(lparts) < 2:
+                        _say(slot, "Usage: /room leave <room>")
+                    else:
+                        await _room_leave_slot(slot, lparts[1])
+                else:
+                    _say(slot, "Usage: /room [open <name> [goal]|join <room> <role>|leave <room>|list]")
+                return "continue"
             if res.message:
                 _say(slot, res.message)
             return "continue"
@@ -2043,6 +2082,130 @@ async def run_repl(cfg, mode: str = "default", *, once: bool = False, sink=None,
         # `resources.bundles()`, never `_by_root` poked directly).
         _cancel_all_background(None, slots, resources)
 
+    def _format_room_status_text(st) -> str:
+        from webbee.rooms import role_label
+        if getattr(st, "available", None) is False:
+            err = f" ({st.error})" if getattr(st, "error", "") else ""
+            return f"Orchestra rooms unavailable{err}."
+        lines = []
+        if st.in_rooms:
+            joined = ", ".join(
+                f"{r.get('name') or r.get('room')} ({role_label(str(r.get('role') or ''))})"
+                for r in st.in_rooms
+            )
+            lines.append(f"In orchestra: {joined}")
+        else:
+            lines.append("Not in an orchestra room.")
+        if st.rooms:
+            avail = ", ".join(f"{r.get('name') or r.get('id')} [{r.get('id')}]" for r in st.rooms)
+            lines.append(f"Rooms: {avail}")
+        else:
+            lines.append("No rooms yet.")
+        lines.append("Usage: /room [open <name> [goal]|join <room> <role>|leave <room>]")
+        return "\n".join(lines)
+
+    async def _room_refresh_slot(slot: SessionSlot):
+        from webbee.rooms import RoomState, refresh_room_state
+        if getattr(slot, "room_state", None) is None:
+            slot.room_state = RoomState()
+        sid = await _slot_session_id(slot)
+        st = await refresh_room_state(cfg, token_provider, sid, slot.room_state, client=shared_client)
+        _invalidate_dock()
+        return st
+
+    async def _room_open_slot(slot: SessionSlot, name: str, goal: str = "") -> None:
+        from webbee.rooms import RoomError, RoomState, act_room_with_retry, sanitize_room_id
+        if getattr(slot, "room_state", None) is None:
+            slot.room_state = RoomState()
+        rid = sanitize_room_id(name)
+        if not rid:
+            _say(slot, "Invalid room name (use letters, digits, hyphens).")
+            return
+        if slot.room_state.available is None:
+            await _room_refresh_slot(slot)
+        if slot.room_state.available is False:
+            _say(slot, f"Rooms unavailable: {slot.room_state.error or 'gateway unreachable'}")
+            return
+        try:
+            await act_room_with_retry(
+                cfg, token_provider, op="open", room=rid,
+                version=int(slot.room_state.version or 0),
+                name=name.strip(), goal=(goal.strip() or None),
+                client=shared_client,
+            )
+            await _room_refresh_slot(slot)
+            _say(slot, f"room opened: {name.strip()} ({rid})")
+        except RoomError as exc:
+            if exc.status_code in (0, 502, 503, 504):
+                slot.room_state.available = False
+            slot.room_state.error = str(exc)
+            _say(slot, f"Room error: {exc}")
+            _invalidate_dock()
+
+    async def _room_join_slot(slot: SessionSlot, room_id: str, role: str) -> None:
+        from webbee.rooms import ROOM_ROLES, RoomError, RoomState, act_room_with_retry, role_label
+        if role not in ROOM_ROLES:
+            _say(slot, f"Unknown role '{role}'. Available: {', '.join(ROOM_ROLES)}")
+            return
+        if getattr(slot, "room_state", None) is None:
+            slot.room_state = RoomState()
+        if slot.room_state.available is None:
+            await _room_refresh_slot(slot)
+        if slot.room_state.available is False:
+            _say(slot, f"Rooms unavailable: {slot.room_state.error or 'gateway unreachable'}")
+            return
+        sid = await _slot_session_id(slot)
+        if not sid:
+            _say(slot, "Room error: session id unavailable.")
+            return
+        try:
+            await act_room_with_retry(
+                cfg, token_provider, op="join", room=room_id,
+                version=int(slot.room_state.version or 0),
+                session=sid, role=role, client=shared_client,
+            )
+            await _room_refresh_slot(slot)
+            _say(slot, f"room → {room_id} · {role_label(role)}")
+        except RoomError as exc:
+            if exc.status_code in (0, 502, 503, 504):
+                slot.room_state.available = False
+            slot.room_state.error = str(exc)
+            _say(slot, f"Room error: {exc}")
+            _invalidate_dock()
+
+    async def _room_leave_slot(slot: SessionSlot, room_id: str) -> None:
+        from webbee.rooms import RoomError, RoomState, act_room_with_retry
+        if getattr(slot, "room_state", None) is None:
+            slot.room_state = RoomState()
+        if slot.room_state.available is None:
+            await _room_refresh_slot(slot)
+        if slot.room_state.available is False:
+            _say(slot, f"Rooms unavailable: {slot.room_state.error or 'gateway unreachable'}")
+            return
+        sid = await _slot_session_id(slot)
+        if not sid:
+            _say(slot, "Room error: session id unavailable.")
+            return
+        try:
+            await act_room_with_retry(
+                cfg, token_provider, op="leave", room=room_id,
+                version=int(slot.room_state.version or 0),
+                session=sid, client=shared_client,
+            )
+            await _room_refresh_slot(slot)
+            _say(slot, f"left room {room_id}")
+        except RoomError as exc:
+            if exc.status_code in (0, 502, 503, 504):
+                slot.room_state.available = False
+            slot.room_state.error = str(exc)
+            _say(slot, f"Room error: {exc}")
+            _invalidate_dock()
+
+    def _schedule_room_task(slot: SessionSlot, coro) -> None:
+        task = asyncio.ensure_future(coro)
+        slot.bg_tasks.append(task)
+        task.add_done_callback(lambda t: slot.bg_tasks.remove(t) if t in slot.bg_tasks else None)
+
     def _spawn_slot_poller(slot: SessionSlot) -> None:
         """W4b T5: EVERY session slot gets its OWN idle-steer poller against
         ITS OWN gateway session id -- the gateway now keys pending_steer per
@@ -2080,6 +2243,8 @@ async def run_repl(cfg, mode: str = "default", *, once: bool = False, sink=None,
             client=shared_client, slot_id=slot.slot_id, initial_delay=offset))
         slot.bg_tasks.append(task)
         _spawn_slot_jobwatch(slot)
+        if use_dock:
+            _schedule_room_task(slot, _room_refresh_slot(slot))
 
     async def _open_new_tab(path: str = "") -> SessionSlot:
         """The shared "open a new tab" flow (Task 5's `/new` action; W4c
@@ -2363,6 +2528,12 @@ async def run_repl(cfg, mode: str = "default", *, once: bool = False, sink=None,
                         live=_live_state,
                         update_state=_update_state,
                         job_keys=job_keys,
+                        room_actions={
+                            "refresh": lambda s: _schedule_room_task(s, _room_refresh_slot(s)),
+                            "join": lambda s, rid, role: _schedule_room_task(s, _room_join_slot(s, rid, role)),
+                            "leave": lambda s, rid: _schedule_room_task(s, _room_leave_slot(s, rid)),
+                            "open": lambda s, name, goal: _schedule_room_task(s, _room_open_slot(s, name, goal)),
+                        },
                     )
                 finally:
                     # 0.3.37: remember the tab layout BEFORE teardown, while the

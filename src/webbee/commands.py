@@ -14,6 +14,7 @@ _HELP = """Commands:
   /clear             clear the screen + reset session counters
   /mode [default|plan|autopilot]   consent mode (no arg — show current)
   /model [webbeesmart|supersmart|ultrasmart]   coding brain tier (no arg — show current)
+  /room [join <room> <role>|leave <room>|open <name> [goal]]   orchestra rooms (no arg — open menu)
   /cost  (=/usage)   tokens + credits this session
   /facts [on|off]    show the kernel's line of facts under each answer (off by default; no arg — show current)
   /status            cwd · git · surface · tokens · version
@@ -193,6 +194,8 @@ def dispatch(line: str, ctx: CommandContext) -> SlashResult:
                                message=f"Unknown mode '{want}'. Available: {', '.join(_MODES)}.")
         return SlashResult(handled=True, action="mode", new_mode=want,
                            message=f"Mode → {want}.")
+    if cmd == "/room":
+        return SlashResult(handled=True, action="room", arg=" ".join(args))
     if cmd == "/model":
         pretty = ", ".join(_TIER_DISPLAY[t] for t in _TIERS)
         if not args:

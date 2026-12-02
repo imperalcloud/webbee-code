@@ -167,6 +167,10 @@ _STYLE_DICT = {
     "tb.tier.webbeesmart": "#5fd7af",
     "tb.tier.supersmart": "#5f87ff",
     "tb.tier.ultrasmart": "#ff5fd7 bold",
+    "tb.room.none": "#8a8a8a",
+    "tb.room.active": "#5fd7af",
+    "tb.room.unavailable": "#d75f5f",
+    "tb.room.hover": "bg:#ffffff #181818 bold",
     "tb.version": "#5f5f5f",             # bottom-right version badge
     "tb.fresh": "#5faf5f",               # up-to-date badge beat 1
     "tb.fresh.bright": "#87d787 bold",   # up-to-date badge beat 2 (breathing)
@@ -362,7 +366,8 @@ def build_toolbar(mode: str, tokens: int, credits: int, *, busy: bool = False,
                   consent: bool = False, queued: int = 0,
                   reconnecting: int = 0, width: int = 0, live: str = "",
                   tier: str = "", tier_now: "float | None" = None, jobs: int = 0,
-                  can_background: bool = False) -> list:
+                  can_background: bool = False,
+                  room_text: str = "", room_kind: str = "") -> list:
     """The status line under the pinned input box, as prompt_toolkit formatted
     text (per-segment styled). Four states: consent (awaiting a reply),
     reconnecting (the stream transport is down mid-turn — honest, not a fake
@@ -392,6 +397,10 @@ def build_toolbar(mode: str, tokens: int, credits: int, *, busy: bool = False,
     who += _tier_shimmer_fragments(tier or _TIERS[0],
                                    _TIER_DISPLAY.get(tier, "") or _TIER_DISPLAY[_TIERS[0]],
                                    now=tier_now)
+    if room_text:
+        from webbee.i18n import t as _t
+        _r_kind = room_kind if room_kind in ("none", "active", "unavailable") else "none"
+        who += [("class:tb.dim", f" · {_t('room_label')}: "), (f"class:tb.room.{_r_kind}", room_text)]
     if busy:
         spin = _SPINNER[int(elapsed * 10) % len(_SPINNER)]   # animates via the ticker
         took = f"{int(elapsed) // 60}:{int(elapsed) % 60:02d}" if elapsed >= 60 else f"{elapsed:.0f}s"
@@ -964,7 +973,8 @@ async def run_session(*, slots, on_line, on_cycle, on_tier_cycle=None,
                       stop_turn=None, queued_run=None, inject=None,
                       home_input=None, cancel_slot=None, ui_hooks=None,
                       on_switch=None, on_new=None, on_paste=None,
-                      live=None, update_state=None, job_keys=None) -> bool:
+                      live=None, update_state=None, job_keys=None,
+                      room_actions=None) -> bool:
     """The full-screen dock: EVERYTHING visible resolves `slots.active()` AT
     CALL TIME (W4a Task 3 — the single most structural change of the
     multisession-tabs wave: no more one session's objects captured once at
@@ -1219,7 +1229,7 @@ async def run_session(*, slots, on_line, on_cycle, on_tier_cycle=None,
         busy = bool(ib()) if callable(ib) else False
         return bool(busy and t is not None and not t.done())
 
-    @kb.add("enter")
+    @kb.add("enter", filter=~_modal_active_cond)
     def _enter(event):
         # never send leaked mouse reports; _rewrap_pulled keeps the ORIGINAL
         # steer_iid alive when this is a pulled queued line resubmitted
@@ -1301,7 +1311,7 @@ async def run_session(*, slots, on_line, on_cycle, on_tier_cycle=None,
     kb.add("escape", "enter")(_insert_newline)   # Alt+Enter (+ Shift+Enter via CSI-u)
     kb.add("c-j")(_insert_newline)               # raw LF -- universal fallback
 
-    @kb.add("s-tab")
+    @kb.add("s-tab", filter=~_modal_active_cond)
     def _cycle(event):
         slot = _a()
         if slot.kind == "home" and not buf.text:
@@ -1587,7 +1597,7 @@ async def run_session(*, slots, on_line, on_cycle, on_tier_cycle=None,
         except Exception:
             return 0
 
-    @kb.add("up")
+    @kb.add("up", filter=~_modal_active_cond)
     def _step_up(event):
         slot = _a()
         if slot.kind == "home" and not buf.text:
@@ -1595,13 +1605,23 @@ async def run_session(*, slots, on_line, on_cycle, on_tier_cycle=None,
             return
         _arrow_up_action(event, buf, sel, _nav_count(), _busy_live(), slot.pending, slot.pulled)
 
-    @kb.add("down")
+    @kb.add("down", filter=~_modal_active_cond)
     def _step_down(event):
         slot = _a()
         if slot.kind == "home" and not buf.text:
             slot.pane.move_focus(1)
             return
         _arrow_down_action(event, buf, sel, _nav_count(), _busy_live())
+
+    @kb.add("tab", filter=_modal_active_cond)
+    def _modal_focus_next(event):
+        from prompt_toolkit.key_binding.bindings.focus import focus_next
+        focus_next(event)
+
+    @kb.add("s-tab", filter=_modal_active_cond)
+    def _modal_focus_prev(event):
+        from prompt_toolkit.key_binding.bindings.focus import focus_previous
+        focus_previous(event)
 
     @kb.add("escape")
     def _step_clear(event):
@@ -1774,6 +1794,25 @@ async def run_session(*, slots, on_line, on_cycle, on_tier_cycle=None,
             return NotImplemented
         return _h
 
+    def _room_mouse(forward):
+        def _h(ev):
+            if _forward_consumed(forward(ev)):
+                return None
+            from prompt_toolkit.mouse_events import MouseEventType
+            from prompt_toolkit.application import get_app_or_none
+            app = get_app_or_none()
+            if ev.event_type == MouseEventType.MOUSE_UP:
+                _open_room()
+                return None
+            elif ev.event_type == MouseEventType.MOUSE_MOVE:
+                if _footer_hover["target"] != "room":
+                    _footer_hover["target"] = "room"
+                    if app:
+                        app.invalidate()
+                return None
+            return NotImplemented
+        return _h
+
     def _toolbar():
         pane = _pane()
         f = pane.flash()
@@ -1785,6 +1824,10 @@ async def run_session(*, slots, on_line, on_cycle, on_tier_cycle=None,
             if callable(st_fn):
                 slot = _a()
                 st = st_fn()
+                room_text, room_kind = "", ""
+                if room_actions is not None or getattr(slot, "room_state", None) is not None:
+                    from webbee.rooms import format_room_chip
+                    room_text, room_kind = format_room_chip(getattr(slot, "room_state", None))
                 frags = build_toolbar(slot.mode, st["tokens"], st["credits"], busy=st["busy"],
                                       current=st["current"], elapsed=st["elapsed"],
                                       tools=st["tools"], consent=st["consent"],
@@ -1794,7 +1837,9 @@ async def run_session(*, slots, on_line, on_cycle, on_tier_cycle=None,
                                       live=str((live or {}).get("text") or ""),
                                       tier=getattr(slot, "model_tier", "") or "",
                                       jobs=int(getattr(slot, "jobs_running", 0) or 0),
-                                      can_background=_can_background(slot))
+                                      can_background=_can_background(slot),
+                                      room_text=room_text,
+                                      room_kind=room_kind)
             else:
                 # Home has no sink of its OWN, but it is the dock's summary
                 # page: show the SESSION TOTAL across every open tab (0.3.36)
@@ -1823,6 +1868,7 @@ async def run_session(*, slots, on_line, on_cycle, on_tier_cycle=None,
         # Build interactive toolbar fragments with mouse click, wheel, and hover
         mode_handler = _mode_mouse(fwd)
         tier_handler = _tier_mouse(fwd)
+        room_handler = _room_mouse(fwd)
 
         out = []
         in_tier = False
@@ -1831,11 +1877,38 @@ async def run_session(*, slots, on_line, on_cycle, on_tier_cycle=None,
         # Collect tier fragments to place ◀ ▶ once around the full tier label
         tier_buffer = []
 
+        def _flush_tier():
+            nonlocal in_tier, tier_buffer
+            if not tier_buffer:
+                in_tier = False
+                return
+            in_tier = False
+            if hover_tgt == "tier":
+                out.append(("class:tb.dim", "◀ ", tier_handler))
+                tier_label = "".join(t for _, t in tier_buffer)
+                out.append(("class:tb.tier.hover", tier_label, tier_handler))
+                out.append(("class:tb.dim", " ▶", tier_handler))
+            else:
+                for t_style, t_char in tier_buffer:
+                    out.append((t_style, t_char, tier_handler))
+            tier_buffer = []
+
+        def _clear_fwd(ev):
+            if _footer_hover.get("target") is not None:
+                _footer_hover["target"] = None
+                _invalidate()
+            return fwd(ev)
+
+        from webbee.i18n import t as _t
+        room_prefix = f" · {_t('room_label')}: "
+
         for i, (style, text_val) in enumerate(frags):
             is_badge = badge_appended and i == len(frags) - 1
             if is_badge and us.get("notice"):
+                _flush_tier()
                 out.append((style, text_val, _badge_click(pane, us["notice"], fwd)))
             elif style.startswith("class:tb.mode."):
+                _flush_tier()
                 m_style = "class:tb.mode.hover" if hover_tgt == "mode" else style
                 if hover_tgt == "mode":
                     out.append(("class:tb.dim", "◀ ", mode_handler))
@@ -1845,41 +1918,28 @@ async def run_session(*, slots, on_line, on_cycle, on_tier_cycle=None,
                     out.append((m_style, text_val, mode_handler))
             elif text_val == " · model: ":
                 in_tier = True
-                def _clear_fwd(ev):
-                    if _footer_hover.get("target") is not None:
-                        _footer_hover["target"] = None
-                        _invalidate()
-                    return fwd(ev)
                 out.append((style, text_val, _clear_fwd))
                 tier_buffer = []
+            elif style.startswith("class:tb.room."):
+                _flush_tier()
+                r_style = "class:tb.room.hover" if hover_tgt == "room" else style
+                if hover_tgt == "room":
+                    out.append(("class:tb.dim", "◀ ", room_handler))
+                    out.append((r_style, text_val, room_handler))
+                    out.append(("class:tb.dim", " ▶", room_handler))
+                else:
+                    out.append((r_style, text_val, room_handler))
             elif in_tier:
-                if style == "class:tb.dim" and text_val.startswith("   ·   "):
-                    in_tier = False
-                    if tier_buffer:
-                        if hover_tgt == "tier":
-                            out.append(("class:tb.dim", "◀ ", tier_handler))
-                            tier_label = "".join(t for _, t in tier_buffer)
-                            out.append(("class:tb.tier.hover", tier_label, tier_handler))
-                            out.append(("class:tb.dim", " ▶", tier_handler))
-                        else:
-                            for t_style, t_char in tier_buffer:
-                                out.append((t_style, t_char, tier_handler))
-                        tier_buffer = []
-                    out.append((style, text_val, fwd))
+                if style == "class:tb.dim" and (text_val.startswith("   ·   ") or text_val == room_prefix):
+                    _flush_tier()
+                    out.append((style, text_val, _clear_fwd if text_val == room_prefix else fwd))
                 else:
                     tier_buffer.append((style, text_val))
             else:
-                out.append((style, text_val, fwd))
+                out.append((style, text_val, _clear_fwd if text_val == room_prefix else fwd))
 
         if in_tier and tier_buffer:
-            if hover_tgt == "tier":
-                out.append(("class:tb.dim", "◀ ", tier_handler))
-                tier_label = "".join(t for _, t in tier_buffer)
-                out.append(("class:tb.tier.hover", tier_label, tier_handler))
-                out.append(("class:tb.dim", " ▶", tier_handler))
-            else:
-                for t_style, t_char in tier_buffer:
-                    out.append((t_style, t_char, tier_handler))
+            _flush_tier()
 
         return out
 
@@ -1940,13 +2000,18 @@ async def run_session(*, slots, on_line, on_cycle, on_tier_cycle=None,
         _active_modal["dialog"] = dialog
         from prompt_toolkit.application import get_app_or_none
         app = get_app_or_none()
-        if app is not None and hasattr(app.output, "write_raw"):
+        if app is not None:
             try:
-                # Maintain ?1003h mouse tracking so modal buttons receive smooth hover highlights
-                app.output.write_raw("\x1b[?1003h\x1b[?1006h")
-                app.output.flush()
+                app.layout.focus(dialog)
             except Exception:
                 pass
+            if hasattr(app.output, "write_raw"):
+                try:
+                    # Maintain ?1003h mouse tracking so modal buttons receive smooth hover highlights
+                    app.output.write_raw("\x1b[?1003h\x1b[?1006h")
+                    app.output.flush()
+                except Exception:
+                    pass
         _invalidate()
 
     def _close_modal():
@@ -1960,13 +2025,18 @@ async def run_session(*, slots, on_line, on_cycle, on_tier_cycle=None,
         buf.cursor_position = len(buf.text)
         from prompt_toolkit.application import get_app_or_none
         app = get_app_or_none()
-        if app is not None and hasattr(app.output, "write_raw"):
+        if app is not None:
             try:
-                # Re-sync clean hover mode without leaking mouse residue
-                app.output.write_raw("\x1b[?1003h\x1b[?1006h")
-                app.output.flush()
+                app.layout.focus(input_win)
             except Exception:
                 pass
+            if hasattr(app.output, "write_raw"):
+                try:
+                    # Re-sync clean hover mode without leaking mouse residue
+                    app.output.write_raw("\x1b[?1003h\x1b[?1006h")
+                    app.output.flush()
+                except Exception:
+                    pass
         _invalidate()
 
     def _open_file_picker(mouse_event=None):
@@ -2065,6 +2135,35 @@ async def run_session(*, slots, on_line, on_cycle, on_tier_cycle=None,
             _close_modal()
         _set_modal_active(create_session_menu_dialog(
             current_remote=cur_remote, on_set_remote=_set_rem, on_reset_conversation=_on_reset, on_close=_close_modal
+        ))
+        return None
+
+    def _open_room(mouse_event=None):
+        from prompt_toolkit.mouse_events import MouseEventType
+        if mouse_event is not None and mouse_event.event_type != MouseEventType.MOUSE_UP:
+            return NotImplemented
+        slot = _a()
+        if slot.kind == "home":
+            _pane().flash_note("open a session tab first")
+            return None
+        from webbee.modals import create_room_dialog
+        from webbee.rooms import RoomState
+        if getattr(slot, "room_state", None) is None:
+            slot.room_state = RoomState()
+        acts = room_actions or {}
+        refresh_fn = acts.get("refresh")
+        join_fn = acts.get("join")
+        leave_fn = acts.get("leave")
+        open_fn = acts.get("open")
+        if callable(refresh_fn):
+            refresh_fn(slot)
+        _set_modal_active(create_room_dialog(
+            slot.room_state,
+            on_join=(lambda rid, role: join_fn(slot, rid, role)) if callable(join_fn) else (lambda _rid, _role: None),
+            on_leave=(lambda rid: leave_fn(slot, rid)) if callable(leave_fn) else (lambda _rid: None),
+            on_create=(lambda name, goal: open_fn(slot, name, goal)) if callable(open_fn) else (lambda _n, _g: None),
+            on_close=_close_modal,
+            on_refresh=(lambda: refresh_fn(slot)) if callable(refresh_fn) else None,
         ))
         return None
 
@@ -2439,6 +2538,7 @@ async def run_session(*, slots, on_line, on_cycle, on_tier_cycle=None,
         # fallback contract as start_turn_in: repl's attach_turn wiring
         # awaits the coroutine directly when no dock is present.
         ui_hooks["start_attach_in"] = _start_attach_in
+        ui_hooks["open_room"] = _open_room
 
     _tab_hover = {"target": "", "idx": None}
 
