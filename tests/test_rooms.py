@@ -1,4 +1,4 @@
-"""Tests for orchestra rooms footer chip, /room command, modal UI, gateway client, and security invariant."""
+"""Tests for tandem rooms footer chip, /room & /tandem commands, modal UI, gateway client, and security invariant."""
 from __future__ import annotations
 
 import asyncio
@@ -46,10 +46,10 @@ def test_role_labels_ru_and_en():
 
 
 def test_format_room_chip_all_states():
-    # None / not loaded / empty -> not in orchestra
-    assert format_room_chip(None, lang="ru") == ("не в оркестре", "none")
-    assert format_room_chip(RoomState(available=None), lang="en") == ("not in orchestra", "none")
-    assert format_room_chip(RoomState(available=True, in_rooms=[]), lang="ru") == ("не в оркестре", "none")
+    # None / not loaded / empty -> not in tandem
+    assert format_room_chip(None, lang="ru") == ("не в тандеме", "none")
+    assert format_room_chip(RoomState(available=None), lang="en") == ("not in tandem", "none")
+    assert format_room_chip(RoomState(available=True, in_rooms=[]), lang="ru") == ("не в тандеме", "none")
 
     # Gateway unreachable -> unavailable
     assert format_room_chip(RoomState(available=False), lang="ru") == ("комнаты недоступны", "unavailable")
@@ -77,8 +77,8 @@ def test_format_room_chip_all_states():
 
 
 def test_build_toolbar_renders_room_chip():
-    line_none = _text(build_toolbar("default", 100, 1, room_text="не в оркестре", room_kind="none"))
-    assert "не в оркестре" in line_none
+    line_none = _text(build_toolbar("default", 100, 1, room_text="не в тандеме", room_kind="none"))
+    assert "не в тандеме" in line_none
 
     frags_active = build_toolbar("plan", 100, 1, room_text="Alpha · мастер +1", room_kind="active")
     assert ("class:tb.room.active", "Alpha · мастер +1") in frags_active
@@ -173,13 +173,88 @@ def test_command_dispatch_room_and_help():
     r = dispatch("/room join r1 helps", ctx)
     assert r.handled and r.action == "room" and r.arg == "join r1 helps"
 
+    r_tandem = dispatch("/tandem join r1 helps", ctx)
+    assert r_tandem.handled and r_tandem.action == "room" and r_tandem.arg == "join r1 helps"
+
     r_empty = dispatch("/room", ctx)
     assert r_empty.handled and r_empty.action == "room" and r_empty.arg == ""
 
-    assert "/room" in dispatch("/help", ctx).message
+    r_tandem_empty = dispatch("/tandem", ctx)
+    assert r_tandem_empty.handled and r_tandem_empty.action == "room" and r_tandem_empty.arg == ""
+
+    help_msg = dispatch("/help", ctx).message
+    assert "/room" in help_msg and "/tandem" in help_msg
+
+
+class _DialogHarness:
+    """Mount a Dialog inside a real prompt_toolkit Application + DynamicContainer + Layout."""
+
+    def __init__(self, dlg, width: int = 80, height: int = 24):
+        from prompt_toolkit.application import Application
+        from prompt_toolkit.buffer import Buffer
+        from prompt_toolkit.data_structures import Point
+        from prompt_toolkit.input import DummyInput
+        from prompt_toolkit.layout.containers import DynamicContainer, HSplit, Window
+        from prompt_toolkit.layout.controls import BufferControl
+        from prompt_toolkit.layout.layout import Layout
+        from prompt_toolkit.output import DummyOutput
+
+        self.Point = Point
+        self.width = width
+        self.height = height
+        self.dlg = dlg
+        self.input_win = Window(BufferControl(Buffer()))
+        self.root = HSplit([self.input_win, DynamicContainer(lambda: self.dlg)])
+        self.layout = Layout(self.root, focused_element=self.input_win)
+        self.app = Application(layout=self.layout, input=DummyInput(), output=DummyOutput())
+        self.screen = None
+        self.mh = None
+        self.lines = []
+
+    def render(self):
+        from prompt_toolkit.layout.mouse_handlers import MouseHandlers
+        from prompt_toolkit.layout.screen import Screen, WritePosition
+
+        self.screen = Screen(default_char=None)
+        self.mh = MouseHandlers()
+        self.layout.container.write_to_screen(
+            self.screen,
+            self.mh,
+            WritePosition(xpos=0, ypos=0, width=self.width, height=self.height),
+            parent_style="",
+            erase_bg=True,
+            z_index=None,
+        )
+        self.screen.draw_all_floats()
+        self.layout.update_parents_relations()
+        self.lines = []
+        for y in range(self.height):
+            row = self.screen.data_buffer.get(y, {})
+            self.lines.append("".join(row[x].char for x in sorted(row.keys())) if row else "")
+        return "\n".join(self.lines)
+
+    def click(self, label: str):
+        for y, line in enumerate(self.lines):
+            idx = line.find(label)
+            if idx != -1:
+                row = self.screen.data_buffer.get(y, {})
+                xs = sorted(row.keys())
+                target_x = xs[idx + len(label) // 2]
+                handler = self.mh.mouse_handlers[y][target_x]
+                return handler(
+                    MouseEvent(
+                        position=self.Point(x=target_x, y=y),
+                        event_type=MouseEventType.MOUSE_UP,
+                        button=MouseButton.LEFT,
+                        modifiers=frozenset(),
+                    )
+                )
+        raise AssertionError(f"Label {label!r} not found in rendered screen:\n" + "\n".join(self.lines))
 
 
 def test_room_modal_dialog_callbacks():
+    from prompt_toolkit.application.current import set_app
+
     joined = []
     left = []
     created = []
@@ -203,9 +278,92 @@ def test_room_modal_dialog_callbacks():
         lang="ru",
     )
     assert dlg.title == t("room_modal_title", lang="ru")
-    # Walk buttons rendered in the list view to verify join/leave/close wiring
-    from prompt_toolkit.layout.containers import to_container
-    assert to_container(dlg) is not None
+    assert dlg.title == "Комнаты тандема"
+
+    async def scenario():
+        h = _DialogHarness(dlg)
+        with set_app(h.app):
+            h.layout.focus(dlg)
+            rendered = h.render()
+            assert "Alpha" in rendered
+            assert t("room_new_btn", lang="ru") in rendered
+
+            # Click a role button through real rendered MouseHandlers (tests cached widget stability)
+            res = h.click("ведёт")
+            assert res is None
+            assert joined == [("r1", "leads")]
+            assert closed == [True]
+
+            res_leave = h.click(t("room_leave_btn", lang="ru"))
+            assert res_leave is None
+            assert left == ["r1"]
+
+            res_ref = h.click("↻")
+            assert res_ref is None
+            assert refreshed == [True]
+
+            # Click "+ Новая комната" -> transitions to create form
+            res_new = h.click("+ Новая комната")
+            assert res_new is None
+            rendered2 = h.render()
+            assert t("room_create_title", lang="ru") in rendered2
+            assert t("room_create_btn", lang="ru") in rendered2
+
+            # Click "Назад" -> returns to list view
+            res_back = h.click(t("room_back_btn", lang="ru"))
+            assert res_back is None
+            rendered3 = h.render()
+            assert "Alpha" in rendered3
+
+    asyncio.run(scenario())
+
+
+def test_room_modal_empty_state_and_new_room_click():
+    from prompt_toolkit.application.current import set_app
+
+    closed = []
+    st_loading = RoomState(session_id="sess-1", available=None, version=0, rooms=[], in_rooms=[])
+    dlg_loading = create_room_dialog(
+        st_loading,
+        on_join=lambda rid, role: None,
+        on_leave=lambda rid: None,
+        on_create=lambda name, goal: None,
+        on_close=lambda: None,
+        lang="ru",
+    )
+
+    st = RoomState(session_id="sess-1", available=True, version=0, rooms=[], in_rooms=[])
+    dlg = create_room_dialog(
+        st,
+        on_join=lambda rid, role: None,
+        on_leave=lambda rid: None,
+        on_create=lambda name, goal: None,
+        on_close=lambda: closed.append(True),
+        lang="ru",
+    )
+
+    async def scenario():
+        h_load = _DialogHarness(dlg_loading)
+        with set_app(h_load.app):
+            h_load.layout.focus(dlg_loading)
+            assert t("room_loading", lang="ru") in h_load.render()
+            assert "+ Новая комната" in h_load.render()
+
+        h = _DialogHarness(dlg)
+        with set_app(h.app):
+            h.layout.focus(dlg)
+            rendered = h.render()
+            assert t("room_empty_list", lang="ru") in rendered
+            assert "+ Новая комната" in rendered
+
+            assert h.click("+ Новая комната") is None
+            rendered2 = h.render()
+            assert t("room_create_title", lang="ru") in rendered2
+
+            assert h.click("Закрыть") is None
+            assert closed == [True]
+
+    asyncio.run(scenario())
 
 
 def test_repl_room_slash_commands(monkeypatch):

@@ -1,4 +1,4 @@
-"""Orchestra room client and UI helpers for Webbee terminal footer & /room.
+"""Tandem room client and UI helpers for Webbee terminal footer & /room.
 
 Security invariant (team-work-spec-v2 §12.13.1):
     Room mutations (open / join / leave / order) may ONLY be invoked from direct
@@ -41,7 +41,7 @@ class RoomState:
 
 
 def role_label(role: str, *, lang: str | None = None) -> str:
-    """Human-readable label for an orchestra role."""
+    """Human-readable label for a tandem role."""
     r = str(role or "").strip().lower()
     if r in ROOM_ROLES:
         return t(f"room_role_{r}", lang=lang)

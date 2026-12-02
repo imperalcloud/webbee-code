@@ -2086,16 +2086,16 @@ async def run_repl(cfg, mode: str = "default", *, once: bool = False, sink=None,
         from webbee.rooms import role_label
         if getattr(st, "available", None) is False:
             err = f" ({st.error})" if getattr(st, "error", "") else ""
-            return f"Orchestra rooms unavailable{err}."
+            return f"Tandem rooms unavailable{err}."
         lines = []
         if st.in_rooms:
             joined = ", ".join(
                 f"{r.get('name') or r.get('room')} ({role_label(str(r.get('role') or ''))})"
                 for r in st.in_rooms
             )
-            lines.append(f"In orchestra: {joined}")
+            lines.append(f"In tandem: {joined}")
         else:
-            lines.append("Not in an orchestra room.")
+            lines.append("Not in a tandem room.")
         if st.rooms:
             avail = ", ".join(f"{r.get('name') or r.get('id')} [{r.get('id')}]" for r in st.rooms)
             lines.append(f"Rooms: {avail}")

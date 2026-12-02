@@ -198,17 +198,17 @@ _CATALOG: dict[str, dict[str, str]] = {
         "badge_warn": "[!]",
         "badge_pay": "[$]",
         "badge_info": "[i]",
-        # Orchestra rooms (footer button & /room)
+        # Tandem rooms (footer button & /room)
         "room_label": "room",
-        "room_none": "not in orchestra",
+        "room_none": "not in tandem",
         "room_unavailable": "rooms unavailable",
         "room_role_master": "master",
         "room_role_leads": "leads",
         "room_role_checks": "checks",
         "room_role_helps": "helps",
-        "room_modal_title": "Orchestra Rooms",
+        "room_modal_title": "Tandem Rooms",
         "room_new_btn": "+ New room",
-        "room_create_title": "Create Orchestra Room",
+        "room_create_title": "Create Tandem Room",
         "room_name_label": "Name:",
         "room_goal_label": "Goal (optional):",
         "room_create_btn": "Create",
@@ -217,6 +217,7 @@ _CATALOG: dict[str, dict[str, str]] = {
         "room_close_btn": "Close",
         "room_back_btn": "Back",
         "room_empty_list": "No rooms yet. Create one below.",
+        "room_loading": "Loading rooms...",
     },
     "ru": {
         # Common block chrome
@@ -339,15 +340,15 @@ _CATALOG: dict[str, dict[str, str]] = {
         "badge_warn": "[!]",
         "badge_pay": "[$]",
         "badge_info": "[i]",
-        # Оркестр и комнаты (кнопка подвала и /room)
+        # Тандем и комнаты (кнопка подвала и /room)
         "room_label": "комната",
-        "room_none": "не в оркестре",
+        "room_none": "не в тандеме",
         "room_unavailable": "комнаты недоступны",
         "room_role_master": "мастер",
         "room_role_leads": "ведёт",
         "room_role_checks": "проверяет",
         "room_role_helps": "помогает",
-        "room_modal_title": "Комнаты оркестра",
+        "room_modal_title": "Комнаты тандема",
         "room_new_btn": "+ Новая комната",
         "room_create_title": "Создать комнату",
         "room_name_label": "Название:",
@@ -358,6 +359,7 @@ _CATALOG: dict[str, dict[str, str]] = {
         "room_close_btn": "Закрыть",
         "room_back_btn": "Назад",
         "room_empty_list": "Комнат пока нет. Создай первую ниже.",
+        "room_loading": "Загружаю комнаты...",
     },
 }
 

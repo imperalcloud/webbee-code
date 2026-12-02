@@ -681,7 +681,7 @@ def create_room_dialog(
     on_refresh: Optional[Callable[[], None]] = None,
     lang: Optional[str] = None,
 ) -> Dialog:
-    """Create Orchestra Rooms management dialog (open / join with role / leave).
+    """Create Tandem Rooms management dialog (open / join with role / leave).
 
     Security invariant (team-work-spec-v2 §12.13.1):
         Buttons invoke human UI callbacks only; nothing here is exposed as a model tool.
@@ -693,10 +693,24 @@ def create_room_dialog(
     view = {"mode": "list", "err": ""}
     name_field = TextArea(multiline=False, height=1, style="class:dialog.body")
     goal_field = TextArea(multiline=False, height=1, style="class:dialog.body")
+    # Cache built containers by state snapshot so prompt_toolkit's renderer and
+    # walk_through_modal_area() see the EXACT SAME Window/HoverButton instances.
+    # Rebuilding widgets inside DynamicContainer on every call caused clicks to
+    # miss the modal window set and return NotImplemented.
+    _cache: dict = {"list_key": None, "list_box": None, "create_key": None, "create_box": None}
 
     def _invalidate():
         app = get_app_or_none()
         if app is not None:
+            app.invalidate()
+
+    def _focus_first_in(container) -> None:
+        app = get_app_or_none()
+        if app is not None:
+            try:
+                app.layout.focus(container)
+            except Exception:
+                pass
             app.invalidate()
 
     def _do_join(room_id: str, role: str):
@@ -717,18 +731,12 @@ def create_room_dialog(
         view["err"] = ""
         name_field.text = ""
         goal_field.text = ""
-        app = get_app_or_none()
-        if app is not None:
-            try:
-                app.layout.focus(name_field)
-            except Exception:
-                pass
-            app.invalidate()
+        _focus_first_in(name_field)
 
     def _back_to_list():
         view["mode"] = "list"
         view["err"] = ""
-        _invalidate()
+        _focus_first_in(_get_list_body())
 
     def _submit_create():
         from webbee.rooms import sanitize_room_id
@@ -741,7 +749,23 @@ def create_room_dialog(
         on_close()
         on_create(room_name, room_goal)
 
-    def _build_list_body() -> Container:
+    def _list_snapshot_key():
+        rooms = getattr(state, "rooms", None) or []
+        in_rooms = getattr(state, "in_rooms", None) or []
+        return (
+            getattr(state, "available", None),
+            int(getattr(state, "version", 0) or 0),
+            str(getattr(state, "error", "") or ""),
+            tuple((str(r.get("id") or ""), str(r.get("name") or ""), str(r.get("goal") or "")) for r in rooms[:10]),
+            tuple((str(r.get("room") or ""), str(r.get("role") or "")) for r in in_rooms),
+            lang,
+        )
+
+    def _get_list_body() -> Container:
+        key = _list_snapshot_key()
+        if _cache["list_box"] is not None and _cache["list_key"] == key:
+            return _cache["list_box"]
+
         rows: List[Container] = []
         err = str(getattr(state, "error", "") or "").strip()
         if err:
@@ -755,7 +779,10 @@ def create_room_dialog(
                 btns.append(make_clean_button("↻", handler=_do_refresh, width=6))
             btns.append(make_clean_button(t("room_close_btn", lang=lang), handler=on_close))
             rows.append(VSplit(btns, padding=1))
-            return HSplit(rows)
+            box = HSplit(rows)
+            _cache["list_key"] = key
+            _cache["list_box"] = box
+            return box
 
         in_rooms = getattr(state, "in_rooms", None) or []
         in_by_room = {
@@ -765,7 +792,8 @@ def create_room_dialog(
         rooms = list(getattr(state, "rooms", None) or [])
 
         if not rooms:
-            rows.append(Label(text=t("room_empty_list", lang=lang), style="class:dialog.body"))
+            msg_key = "room_loading" if available is None else "room_empty_list"
+            rows.append(Label(text=t(msg_key, lang=lang), style="class:dialog.body"))
         else:
             for rm in rooms[:10]:
                 rid = str(rm.get("id") or "")
@@ -799,9 +827,15 @@ def create_room_dialog(
             footer_btns.append(make_clean_button("↻", handler=_do_refresh, width=6))
         footer_btns.append(make_clean_button(t("room_close_btn", lang=lang), handler=on_close))
         rows.append(VSplit(footer_btns, padding=1))
-        return HSplit(rows)
+        box = HSplit(rows)
+        _cache["list_key"] = key
+        _cache["list_box"] = box
+        return box
 
-    def _build_create_body() -> Container:
+    def _get_create_body() -> Container:
+        key = (view["err"], lang)
+        if _cache["create_box"] is not None and _cache["create_key"] == key:
+            return _cache["create_box"]
         rows: List[Container] = [
             Label(text=t("room_create_title", lang=lang), style="class:home.heading"),
             Label(text=t("room_name_label", lang=lang), style="class:dialog.body"),
@@ -821,9 +855,12 @@ def create_room_dialog(
                 padding=1,
             )
         )
-        return HSplit(rows)
+        box = HSplit(rows)
+        _cache["create_key"] = key
+        _cache["create_box"] = box
+        return box
 
-    body = DynamicContainer(lambda: _build_create_body() if view["mode"] == "create" else _build_list_body())
+    body = DynamicContainer(lambda: _get_create_body() if view["mode"] == "create" else _get_list_body())
 
     app = get_app_or_none()
     cols = app.output.get_size()[1] if (app and app.output) else 80
