@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.40
+
+* Tandem rooms footer & modal (`/room`, `/tandem`): live room chip in the bottom toolbar (`не в тандеме` / `<Room> · <role>` / `комнаты недоступны`), interactive modal dialog with cached button widgets, clean hover highlights, mouse-tracking restoration on close, and full `-s<slot>` session synchronization with `/v1/agents/rooms`.
+* Sleep/wake connection resilience: added `WakeDetector` (`wall - mono` drift), TCP keepalive socket options, and `close_idle_connections()` on wake across `http.py`, `stream.py`, `steer.py`, and `stallwatch.py` (ignoring OS sleep drift so wake never triggers a false stall dump), plus immediate reconnect without backoff penalty and raw SSE `: heartbeat` tracking (`_SILENCE_LIMIT_S = 75s`).
+* Duplicate `tool_request` ack & retry: re-ack in-flight duplicate `tool_request` frames immediately in `AgentSession._serve_stream` and retry transient 5xx/401/network errors in `_post_ack` to support kernel `local-tool-ack-park-v1` across sleep/reconnects.
+* Dependency bump: requires `imperal-mcp>=0.9.26` and `imperal-sdk[universal-index]>=6.17.1`.
+
 ## 0.7.39
 
 * Direct turn start: send `"start_now": true` in `POST /v1/agent/sessions` so the gateway starts the workflow immediately instead of waiting for the first SSE connect (backward-compatible with older gateways).
