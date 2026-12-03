@@ -4,6 +4,7 @@ the last seen id — no frame is ever lost (server keeps 24h of stream). The
 caller breaks the async-for on its terminal frame (final)."""
 import asyncio
 import json
+import time
 
 import httpx
 from httpx_sse import aconnect_sse
@@ -17,6 +18,11 @@ _BACKOFF_MAX = 15.0
 # resets it (the stream is alive again).
 _CLEAN_CLOSE_BASE = 0.5
 _CLEAN_CLOSE_MAX = 10.0
+
+# Silence watchdog (2026-12-02): gateway stream_router sends ": heartbeat\n\n" every 25s
+# (_HEARTBEAT_SECONDS = 25). 75s = 3 missed heartbeat intervals -> half-open/dead socket.
+_SILENCE_LIMIT_S = 75.0
+_WAKE_CHECK_S = 2.0
 
 
 class StreamAuthError(Exception):
@@ -56,10 +62,24 @@ class _TransientStatus(Exception):
     catches it without catching StreamAuthError."""
 
 
+async def _close_response(resp) -> None:
+    aclose = getattr(resp, "aclose", None)
+    if callable(aclose):
+        try:
+            await aclose()
+        except Exception:
+            pass
+
+
 async def stream_frames(client, session_id: str, headers_provider, *,
-                        start_id: str = "0-0", force_refresh=None, on_retry=None):
-    from webbee.http import WakeDetector
-    woke = WakeDetector()
+                        start_id: str = "0-0", force_refresh=None, on_retry=None,
+                        silence_limit: float = _SILENCE_LIMIT_S,
+                        wake_interval: float = _WAKE_CHECK_S,
+                        _wall=None, _mono=None):
+    from webbee.http import WakeDetector, close_idle_connections
+    wall_fn = _wall or time.time
+    mono_fn = _mono or time.monotonic
+    woke = WakeDetector(wall=wall_fn, mono=mono_fn)
     last_id = start_id or "0-0"
     backoff = _BACKOFF_BASE
     attempt = 0
@@ -72,6 +92,7 @@ async def stream_frames(client, session_id: str, headers_provider, *,
             sse_kw = {}
             if isinstance(client, httpx.AsyncClient) and getattr(client.timeout, "read", None) is not None:
                 sse_kw["timeout"] = httpx.Timeout(connect=10.0, read=None, write=10.0, pool=10.0)
+            abort_reason = {"why": ""}
             async with aconnect_sse(
                 client, "GET", f"/v1/agent/sessions/{session_id}/stream",
                 headers=headers, **sse_kw,
@@ -110,19 +131,84 @@ async def stream_frames(client, session_id: str, headers_provider, *,
                     except Exception:
                         pass
                 backoff, attempt, auth_retried = _BACKOFF_BASE, 0, False
-                async for sse in event_source.aiter_sse():
-                    if sse.id:
-                        last_id = sse.id
-                    frame = _parse_frame(sse)
-                    if frame is not None:
-                        clean_delay = _CLEAN_CLOSE_BASE
-                        yield frame
+                last_rx = [mono_fn()]
+                if resp is not None and hasattr(resp, "aiter_text"):
+                    _orig_aiter_text = resp.aiter_text
+
+                    async def _tracked_aiter_text(*a, **kw):
+                        async for chunk in _orig_aiter_text(*a, **kw):
+                            last_rx[0] = mono_fn()
+                            yield chunk
+
+                    try:
+                        resp.aiter_text = _tracked_aiter_text
+                    except Exception:
+                        pass
+                aiter = event_source.aiter_sse()
+                anext_task = None
+                try:
+                    while True:
+                        if anext_task is None:
+                            anext_task = asyncio.ensure_future(aiter.__anext__())
+                        wait_s = wake_interval
+                        if silence_limit and silence_limit > 0:
+                            rem = silence_limit - (mono_fn() - last_rx[0])
+                            if rem <= 0:
+                                abort_reason["why"] = "silence"
+                                await _close_response(resp)
+                                break
+                            wait_s = min(wake_interval, rem)
+                        done, _ = await asyncio.wait({anext_task}, timeout=wait_s)
+                        if not done:
+                            if woke.check():
+                                abort_reason["why"] = "wake"
+                                await _close_response(resp)
+                                break
+                            if silence_limit and silence_limit > 0 and (mono_fn() - last_rx[0]) >= silence_limit:
+                                abort_reason["why"] = "silence"
+                                await _close_response(resp)
+                                break
+                            continue
+                        task, anext_task = anext_task, None
+                        try:
+                            sse = task.result()
+                        except StopAsyncIteration:
+                            break
+                        last_rx[0] = mono_fn()
+                        if sse.id:
+                            last_id = sse.id
+                        frame = _parse_frame(sse)
+                        if frame is not None:
+                            clean_delay = _CLEAN_CLOSE_BASE
+                            yield frame
+                finally:
+                    if anext_task is not None:
+                        if not anext_task.done():
+                            anext_task.cancel()
+                        try:
+                            await anext_task
+                        except (asyncio.CancelledError, StopAsyncIteration, Exception):
+                            pass
+                    aclose_gen = getattr(aiter, "aclose", None)
+                    if callable(aclose_gen):
+                        try:
+                            await aclose_gen()
+                        except Exception:
+                            pass
+            if abort_reason["why"] == "wake":
+                await close_idle_connections(client)
+                backoff, clean_delay = _BACKOFF_BASE, _CLEAN_CLOSE_BASE
+                continue
+            if abort_reason["why"] == "silence":
+                await close_idle_connections(client)
+                raise httpx.ReadTimeout(f"SSE stream silent for {silence_limit:.0f}s")
             # the server ended the response cleanly: wait before reconnecting
             await asyncio.sleep(clean_delay)
             clean_delay = min(clean_delay * 2, _CLEAN_CLOSE_MAX)
         except (httpx.HTTPError, OSError, _TransientStatus, _TransientAuth):
             attempt += 1
             if woke.check():
+                await close_idle_connections(client)
                 backoff = _BACKOFF_BASE      # the machine slept: reconnect now, not after the old backoff
             delay = min(backoff, _BACKOFF_MAX)
             if on_retry is not None:

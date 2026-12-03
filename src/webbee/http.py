@@ -68,3 +68,60 @@ def make_client(cfg, timeout: float = 10.0):
         transport=build_transport(),
         headers={"User-Agent": f"webbee/{__version__}"},
     )
+
+
+def _is_conn_idle(conn) -> bool:
+    fn = getattr(conn, "is_idle", None)
+    if not callable(fn):
+        return False
+    try:
+        return bool(fn())
+    except Exception:
+        return False
+
+
+async def close_idle_connections(client) -> int:
+    """Close every IDLE pooled connection on an httpx.AsyncClient without touching active streams.
+
+    httpcore measures ``keepalive_expiry`` against ``time.monotonic()``, which pauses during OS sleep
+    on macOS, leaving dead sockets looking fresh after wake. Closing idle connections on wake prevents
+    the first post-wake request from hanging on a dead keep-alive socket.
+    """
+    if client is None:
+        return 0
+    transports = []
+    primary = getattr(client, "_transport", None)
+    if primary is not None:
+        transports.append(primary)
+    mounts = getattr(client, "_mounts", None)
+    if isinstance(mounts, dict):
+        transports.extend(t for t in mounts.values() if t is not None)
+    closed = 0
+    for tr in transports:
+        pool = getattr(tr, "_pool", None)
+        if pool is None or not hasattr(pool, "_connections"):
+            continue
+        lock = getattr(pool, "_optional_thread_lock", None)
+        closing = []
+
+        def _partition():
+            kept = []
+            for conn in list(pool._connections):
+                if _is_conn_idle(conn):
+                    closing.append(conn)
+                else:
+                    kept.append(conn)
+            pool._connections = kept
+
+        if lock is not None:
+            with lock:
+                _partition()
+        else:
+            _partition()
+        for conn in closing:
+            try:
+                await conn.aclose()
+                closed += 1
+            except Exception:
+                pass
+    return closed

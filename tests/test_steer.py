@@ -859,3 +859,54 @@ def test_slot_id_threaded_into_derivation_when_no_live_session_yet(monkeypatch):
                               slot_id="ab12cd", interval=0.01),
            until=lambda: polled)
     assert polled[0] == "marathon-user-1-rab12cd34ef56-sab12cd"
+
+
+def test_poll_wake_closes_idle_connections_and_resets_backoff(monkeypatch):
+    """Points 2 & 3: poll_idle_steer closes idle connections on wake and resets failure backoff."""
+    import webbee.http as H
+    import webbee.thread as TH
+
+    closed_idle = []
+    sleeps = []
+    clock = {"wall": 1000.0, "mono": 10.0}
+    calls = {"n": 0}
+
+    async def fake_close_idle(client):
+        closed_idle.append(client)
+        return 0
+
+    monkeypatch.setattr(H, "close_idle_connections", fake_close_idle)
+
+    async def fake_sleep(sec):
+        sleeps.append(sec)
+        if len(sleeps) == 3:
+            # Simulate OS sleep before tick 3
+            clock["wall"] += 120.0
+            clock["mono"] += 1.0
+        if len(sleeps) >= 4:
+            raise asyncio.CancelledError()
+
+    monkeypatch.setattr(SP.asyncio, "sleep", fake_sleep)
+
+    async def fake_fetch(cfg, tp, session_id, **kw):
+        calls["n"] += 1
+        if calls["n"] <= 2:
+            raise RuntimeError("transient")
+        return {"items": []}
+
+    monkeypatch.setattr(TH, "fetch_pending_steer", fake_fetch)
+
+    async def submit(text, surface, steer_iid=""):
+        pass
+
+    with contextlib.suppress(asyncio.CancelledError):
+        asyncio.run(SP.poll_idle_steer(
+            _Cfg(), _tp, workspace=".", is_busy=lambda: False, submit=submit,
+            live_session_id=lambda: "marathon-u-r1", client="shared-client",
+            interval=4.0, _monotonic=lambda: clock["mono"], _wall=lambda: clock["wall"],
+        ))
+
+    assert closed_idle == ["shared-client"]
+    # tick 1: 4.0 (fail -> failures=1), tick 2: 8.0 (fail -> failures=2),
+    # tick 3: 16.0 (woke.check() -> failures=0, fetch ok), tick 4: 4.0 (backoff was reset)
+    assert sleeps[:4] == [4.0, 8.0, 16.0, 4.0]

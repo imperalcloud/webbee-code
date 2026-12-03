@@ -433,3 +433,219 @@ def test_stream_frames_passes_read_none_timeout_for_shared_httpx_client(monkeypa
     assert isinstance(timeout, httpx.Timeout)
     assert timeout.read is None
 
+
+def test_stream_raw_heartbeat_resets_silence_watchdog(monkeypatch):
+    """Point 1: ': heartbeat' arrives on response.aiter_text (invisible to aiter_sse)
+    and must keep the silence watchdog from tripping during quiet intervals."""
+    import webbee.stream as S
+
+    clock = {"mono": 100.0}
+
+    class _Resp:
+        status_code = 200
+
+        async def aiter_text(self):
+            yield ": heartbeat\n\n"
+
+        async def aclose(self):
+            pass
+
+    class _ES:
+        def __init__(self):
+            self.response = _Resp()
+
+        async def aiter_sse(self):
+            # Pull raw lines via resp.aiter_text (mirroring httpx_sse), while emitting no JSON frame yet
+            async for _chunk in self.response.aiter_text():
+                pass
+            clock["mono"] += 0.04
+            yield _FakeSSEDict("1-0", {"type": "final", "text": "ok"})
+
+    class _Ctx:
+        async def __aenter__(self):
+            return _ES()
+
+        async def __aexit__(self, *a):
+            return False
+
+    monkeypatch.setattr(S, "aconnect_sse", lambda *a, **kw: _Ctx())
+
+    async def _run():
+        got = []
+        async for frame in stream_frames(
+            object(), "s1", _default_headers_provider, start_id="0-0",
+            silence_limit=0.05, wake_interval=0.01,
+            _wall=lambda: 1000.0, _mono=lambda: clock["mono"],
+        ):
+            got.append(frame)
+            if frame.get("type") == "final":
+                break
+        return got
+
+    got = asyncio.run(_run())
+    assert [f["type"] for f in got] == ["final"]
+
+
+def test_stream_silence_aborts_closes_idle_and_retries(monkeypatch):
+    """Point 1: when no bytes arrive for silence_limit, stream_frames closes the response,
+    closes idle connections, signals on_retry, and reconnects with Last-Event-ID."""
+    import webbee.stream as S
+    import webbee.http as H
+
+    closed_idle = []
+    closed_resps = []
+    retries = []
+    seen_headers = []
+    connects = {"n": 0}
+    clock = {"mono": 100.0}
+
+    async def fake_close_idle(client):
+        closed_idle.append(client)
+        return 0
+
+    monkeypatch.setattr(H, "close_idle_connections", fake_close_idle)
+    monkeypatch.setattr(S, "_BACKOFF_BASE", 0.001)
+
+    class _SilentResp:
+        status_code = 200
+
+        async def aiter_text(self):
+            return
+            yield
+
+        async def aclose(self):
+            closed_resps.append(True)
+
+    class _SilentES:
+        def __init__(self):
+            self.response = _SilentResp()
+
+        async def aiter_sse(self):
+            # Hang until silence_limit passes on clock["mono"]
+            for _ in range(10):
+                clock["mono"] += 0.03
+                await asyncio.sleep(0.01)
+            return
+            yield
+
+    class _Ctx:
+        def __init__(self, idx):
+            self._idx = idx
+
+        async def __aenter__(self):
+            if self._idx == 1:
+                return _SilentES()
+            return _FakeFrameSource([{"id": "5-0", "data": {"type": "final", "text": "recovered"}}])
+
+        async def __aexit__(self, *a):
+            return False
+
+    def _connect(client, method, url, headers=None, **kw):
+        connects["n"] += 1
+        seen_headers.append(dict(headers or {}))
+        return _Ctx(connects["n"])
+
+    monkeypatch.setattr(S, "aconnect_sse", _connect)
+
+    async def _run():
+        got = []
+        async for frame in stream_frames(
+            "shared-client", "s1", _default_headers_provider, start_id="3-0",
+            on_retry=lambda a, d: retries.append(a),
+            silence_limit=0.05, wake_interval=0.01,
+            _wall=lambda: 1000.0, _mono=lambda: clock["mono"],
+        ):
+            got.append(frame)
+            if frame.get("type") == "final":
+                break
+        return got
+
+    got = asyncio.run(_run())
+    assert [f["type"] for f in got] == ["final"]
+    assert closed_resps == [True]
+    assert closed_idle == ["shared-client"]
+    assert retries[0] == 1 and retries[-1] == 0
+    assert seen_headers[1]["Last-Event-ID"] == "3-0"
+
+
+def test_stream_wake_reconnects_immediately_without_backoff(monkeypatch):
+    """Points 2 & 3: WakeDetector detecting OS sleep closes response + idle connections
+    and reconnects immediately with Last-Event-ID and no backoff/retry penalty."""
+    import webbee.stream as S
+    import webbee.http as H
+
+    closed_idle = []
+    closed_resps = []
+    retries = []
+    seen_headers = []
+    connects = {"n": 0}
+    clock = {"wall": 1000.0, "mono": 10.0}
+
+    async def fake_close_idle(client):
+        closed_idle.append(client)
+        return 0
+
+    monkeypatch.setattr(H, "close_idle_connections", fake_close_idle)
+
+    class _WakeResp:
+        status_code = 200
+
+        async def aiter_text(self):
+            return
+            yield
+
+        async def aclose(self):
+            closed_resps.append(True)
+
+    class _WakeES:
+        def __init__(self):
+            self.response = _WakeResp()
+
+        async def aiter_sse(self):
+            # Sleep happens on first wait
+            clock["wall"] += 120.0
+            clock["mono"] += 0.01
+            await asyncio.sleep(0.05)
+            return
+            yield
+
+    class _Ctx:
+        def __init__(self, idx):
+            self._idx = idx
+
+        async def __aenter__(self):
+            if self._idx == 1:
+                return _WakeES()
+            return _FakeFrameSource([{"id": "9-0", "data": {"type": "final", "text": "after-wake"}}])
+
+        async def __aexit__(self, *a):
+            return False
+
+    def _connect(client, method, url, headers=None, **kw):
+        connects["n"] += 1
+        seen_headers.append(dict(headers or {}))
+        return _Ctx(connects["n"])
+
+    monkeypatch.setattr(S, "aconnect_sse", _connect)
+
+    async def _run():
+        got = []
+        async for frame in stream_frames(
+            "shared-client", "s1", _default_headers_provider, start_id="7-0",
+            on_retry=lambda a, d: retries.append(a),
+            silence_limit=75.0, wake_interval=0.005,
+            _wall=lambda: clock["wall"], _mono=lambda: clock["mono"],
+        ):
+            got.append(frame)
+            if frame.get("type") == "final":
+                break
+        return got
+
+    got = asyncio.run(_run())
+    assert [f["type"] for f in got] == ["final"]
+    assert closed_resps == [True]
+    assert closed_idle == ["shared-client"]
+    assert retries == []  # immediate reconnect without backoff penalty
+    assert seen_headers[1]["Last-Event-ID"] == "7-0"
+
+

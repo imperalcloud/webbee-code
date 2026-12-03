@@ -106,7 +106,8 @@ async def poll_idle_steer(cfg, token_provider, *, workspace: str, is_busy,
                           slot_id: str = "",
                           initial_delay: float = 0.0,
                           attach_turn=None,
-                          _monotonic=None) -> None:
+                          _monotonic=None,
+                          _wall=None) -> None:
     """Run forever (until cancelled): every ~`interval`s of idle time, drain
     the pending-steer queue and hand the FIRST item to
     `submit(text, surface, steer_iid)` -- the repl's normal turn path. Seams
@@ -202,9 +203,12 @@ async def poll_idle_steer(cfg, token_provider, *, workspace: str, is_busy,
     submitted item) resets the clock back to the fast cadence. The failure
     backoff multiplier applies to whichever base is active. `_monotonic` is a
     test seam (defaults to time.monotonic)."""
+    from webbee.http import WakeDetector, close_idle_connections
     from webbee.thread import fetch_pending_steer
     import time
     now = _monotonic or time.monotonic
+    wall_fn = _wall or time.time
+    woke = WakeDetector(wall=wall_fn, mono=now)
     derived = ""
     backlog: deque = deque()
     failures = 0    # consecutive fetch/auth failures -> backoff (a logged-out
@@ -216,6 +220,9 @@ async def poll_idle_steer(cfg, token_provider, *, workspace: str, is_busy,
         base = interval if (now() - last_active) < idle_after_s else idle_interval
         await asyncio.sleep(min(base * (2 ** min(failures, 4)), 60.0))
         try:
+            if woke.check():
+                await close_idle_connections(client)
+                failures = 0
             if is_busy():
                 last_active = now()      # a running turn = activity
                 continue
@@ -282,6 +289,10 @@ async def poll_idle_steer(cfg, token_provider, *, workspace: str, is_busy,
             # tick; undrained items stay durable on the gateway (1h TTL).
             # Consecutive failures back the poll off (up to 60s) so a
             # logged-out terminal never hammers the token-refresh path.
-            failures += 1
+            if woke.check():
+                await close_idle_connections(client)
+                failures = 0
+            else:
+                failures += 1
             continue
         failures = 0
