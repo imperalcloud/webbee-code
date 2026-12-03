@@ -67,6 +67,15 @@ def dump(why: str, directory: str = "") -> str:
         return ""
 
 
+_SLEEP_GAP_S = 8.0
+
+
+def is_sleep_drift(prev_wall: float, wall: float, prev_mono: float, mono: float,
+                   gap_s: float = _SLEEP_GAP_S) -> bool:
+    """True when wall-clock advanced significantly further than monotonic clock (OS sleep)."""
+    return (wall - prev_wall) - (mono - prev_mono) > gap_s
+
+
 def verdict(now: float, beat: float, stage: str, since: float, loop_s: float = LOOP_S, stage_s: float = STAGE_S) -> str:
     """PURE. Why the client is stalled at ``now``, or "" while it is not."""
     if now - beat >= loop_s:
@@ -77,21 +86,37 @@ def verdict(now: float, beat: float, stage: str, since: float, loop_s: float = L
 
 
 def ensure(loop, on_stall=None, loop_s: float = LOOP_S, stage_s: float = STAGE_S, tick: float = TICK_S,
-           directory: str = "") -> bool:
+           directory: str = "", _wall=time.time, _mono=time.monotonic, sleep_gap_s: float = _SLEEP_GAP_S) -> bool:
     """Start the watch for this process once. ``on_stall(path, why)`` is called from the watch thread after a file
     was written (a surface may show a note). False when it was already running."""
     with _lock:
         if _state["started"]:
             return False
-        _state["started"], _state["beat"], _state["dir"] = True, time.monotonic(), directory
+        _state["started"], _state["beat"], _state["dir"] = True, _mono(), directory
 
     def pong() -> None:
-        _state["beat"] = time.monotonic()
+        _state["beat"] = _mono()
 
     def watch() -> None:
         said = ""
+        prev_w, prev_m = _wall(), _mono()
         while True:
             time.sleep(tick)
+            now_w, now_m = _wall(), _mono()
+            if is_sleep_drift(prev_w, now_w, prev_m, now_m, sleep_gap_s):
+                # Machine slept: give the event loop a fresh window to turn instead of firing a false stall.
+                with _lock:
+                    _state["beat"] = now_m
+                said = ""
+                prev_w, prev_m = now_w, now_m
+                try:
+                    if loop.is_closed():
+                        return
+                    loop.call_soon_threadsafe(pong)
+                except Exception:
+                    return
+                continue
+            prev_w, prev_m = now_w, now_m
             try:
                 if loop.is_closed():
                     return
@@ -100,7 +125,7 @@ def ensure(loop, on_stall=None, loop_s: float = LOOP_S, stage_s: float = STAGE_S
                 return
             with _lock:
                 stage, since = _state["stage"], _state["since"]
-            why = verdict(time.monotonic(), _state["beat"], stage, since, loop_s, stage_s)
+            why = verdict(now_m, _state["beat"], stage, since, loop_s, stage_s)
             key = why.split(" for ")[0].split(" has lasted ")[0]       # one file per stall, not one a second
             if why and key != said:
                 said = key

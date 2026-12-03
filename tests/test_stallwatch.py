@@ -77,3 +77,51 @@ def test_a_stage_that_lasts_too_long_is_written_down_while_the_loop_turns(tmp_pa
 
     asyncio.run(main())
     assert len(said) == 1 and said[0].startswith("the stage \'tool read_file\' has lasted")
+
+
+def test_is_sleep_drift_distinguishes_os_sleep_from_normal_ticks():
+    assert sw.is_sleep_drift(1000.0, 1001.0, 10.0, 11.0) is False
+    assert sw.is_sleep_drift(1000.0, 1120.0, 10.0, 11.0) is True
+
+
+def test_sleep_drift_does_not_fire_false_stall_alarm(tmp_path, monkeypatch):
+    monkeypatch.setitem(sw._state, "started", False)
+    said = []
+    clock = {"wall": 1000.0, "mono": 50.0, "ticks": 0}
+    loop_done = threading.Event()
+
+    def fake_wall():
+        return clock["wall"]
+
+    def fake_mono():
+        return clock["mono"]
+
+    orig_sleep = time.sleep
+
+    def fake_sleep(dt):
+        clock["ticks"] += 1
+        if clock["ticks"] == 1:
+            # Simulate OS sleep: wall clock jumps 120s while monotonic advances only 0.05s
+            clock["wall"] += 120.0
+            clock["mono"] += 0.05
+        elif clock["ticks"] == 2:
+            # Next tick advances normally after wake; loop beat is refreshed
+            clock["wall"] += 0.05
+            clock["mono"] += 0.05
+            loop_done.set()
+        orig_sleep(0.01)
+
+    monkeypatch.setattr(sw.time, "sleep", fake_sleep)
+
+    async def main():
+        loop = asyncio.get_running_loop()
+        # Even though old beat was 10.0 and mono jumped, wait: test beat=50.0, then after sleep mono=50.05.
+        # To truly test false alarm suppression: pre-set beat far behind (e.g. loop_s=0.02, wall+120s, mono+0.05s)
+        sw.ensure(loop, on_stall=lambda path, why: said.append((path, why)),
+                  loop_s=0.02, stage_s=60.0, tick=0.01, directory=str(tmp_path),
+                  _wall=fake_wall, _mono=fake_mono)
+        while not loop_done.is_set():
+            await asyncio.sleep(0.01)
+
+    asyncio.run(main())
+    assert said == []
