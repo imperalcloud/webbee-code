@@ -94,9 +94,169 @@ def test_a_request_that_does_not_ask_runs_as_before(monkeypatch):
 
 
 def test_a_request_sent_again_is_answered_with_its_result_not_run_or_acknowledged_twice(monkeypatch):
+    import webbee.session as S
+    import webbee.stream as ST
+    import webbee.tools as T
+    import httpx
+    import imperal_mcp.client as ic
+
+    monkeypatch.setattr(S, "build_coding_context", lambda root, intel=None: {
+        "cwd": root, "git": "", "tree": "", "repo_key": "x", "repo_root": root})
+
+    class _Imperal:
+        def __init__(self, cfg, token_provider): pass
+        async def whoami(self): return "user-1"
+
+    monkeypatch.setattr(ic, "ImperalClient", _Imperal)
+    events = []
+    first_result_posted = asyncio.Event()
+
+    class _Exec:
+        def __init__(self, root, indexer=None, shadow=None, client_factory=None): pass
+        def run(self, tool, args):
+            events.append(("run", tool))
+            return {"ok": True, "content": "ran"}
+
+    monkeypatch.setattr(T, "LocalToolExecutor", _Exec)
+
     req = {"type": "tool_request", "task_id": "OURS", "req_id": "r1", "tool": "read_file", "args": {}, "ack": 1}
-    _, ev = _run(monkeypatch, [req, dict(req), {"type": "final", "task_id": "OURS", "text": "done"}])
-    assert ev == [("ack", "r1"), ("run", "read_file"), ("result", "r1", True), ("result", "r1", True)]
+
+    async def _stream(client, session_id, headers_provider, *, start_id="0-0", **_kw):
+        yield req
+        await asyncio.wait_for(first_result_posted.wait(), timeout=2.0)
+        yield dict(req)
+        yield {"type": "final", "task_id": "OURS", "text": "done"}
+
+    monkeypatch.setattr(ST, "stream_frames", _stream)
+
+    class _Resp:
+        def __init__(self, body): self.status_code, self._b = 200, body
+        def raise_for_status(self): pass
+        def json(self): return self._b
+
+    class _Client:
+        def __init__(self, *a, **kw): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): return False
+        async def post(self, path, headers=None, json=None, **kw):
+            if path == "/v1/agent/sessions":
+                return _Resp({"session_id": "sid1", "last_id": "0-0", "task_id": "OURS"})
+            res = (json or {}).get("result") or {}
+            if res.get("state") == "ack":
+                events.append(("ack", json["req_id"]))
+            else:
+                events.append(("result", json["req_id"], res.get("ok")))
+                first_result_posted.set()
+            return _Resp({})
+
+    monkeypatch.setattr(httpx, "AsyncClient", _Client)
+
+    class _Sink:
+        def tool_start(self, *a): ...
+        def tool_result(self, *a, **k): ...
+        def progress(self, *a): ...
+        def usage(self, *a): ...
+        def foreign_turn(self, *a): ...
+
+    async def token():
+        return "tok"
+
+    sess = S.AgentSession(cfg=_FakeCfg(), token_provider=token, workspace_root=".")
+    out = asyncio.run(sess.run("do it", _Sink()))
+    assert out == "done"
+    assert events == [("ack", "r1"), ("run", "read_file"), ("result", "r1", True), ("result", "r1", True)]
+
+
+def test_duplicate_in_flight_request_re_acknowledges_without_running_twice(monkeypatch):
+    """Point 4 (k126 local-tool-ack-park-v1): a re-sent tool_request while rid is still
+    in_flight must send ack immediately every time, never run the tool twice, and repost
+    the result once finished."""
+    import threading
+    import webbee.session as S
+    import webbee.stream as ST
+
+    started = threading.Event()
+    release = threading.Event()
+    events = []
+    ack_count = {"n": 0}
+    second_ack_sent = asyncio.Event()
+
+    class _Exec:
+        def run(self, tool, args):
+            events.append(("run", tool))
+            started.set()
+            assert release.wait(5), "test never released in-flight tool"
+            return {"ok": True, "content": "ran"}
+
+    class _Client:
+        async def post(self, url, json=None, headers=None):
+            res = (json or {}).get("result") or {}
+            if res.get("state") == "ack":
+                ack_count["n"] += 1
+                events.append(("ack", json["req_id"]))
+                if ack_count["n"] >= 2:
+                    second_ack_sent.set()
+            else:
+                events.append(("result", json["req_id"], res.get("ok")))
+            return type("_R", (), {"status_code": 200, "reason_phrase": ""})()
+
+    async def _stream(client, session_id, headers_provider, *, start_id="0-0", **_kw):
+        req = {"type": "tool_request", "task_id": "OURS", "req_id": "r1", "tool": "read_file", "args": {}, "ack": 1}
+        yield req
+        while not started.is_set():
+            await asyncio.sleep(0.01)
+        yield dict(req)  # duplicate arrives while r1 is still in_flight
+        await asyncio.wait_for(second_ack_sent.wait(), timeout=2.0)
+        release.set()
+        yield {"type": "final", "task_id": "OURS", "text": "done"}
+
+    monkeypatch.setattr(ST, "stream_frames", _stream)
+    s = S.AgentSession(cfg=None, token_provider=None, workspace_root=".")
+
+    async def _tok():
+        return "tok"
+
+    s.token_provider = _tok
+    s._result_delays = (0.0,)
+    s._ack_delays = (0.0,)
+    sink = type("_S", (), {"tool_start": lambda *a: None, "tool_result": lambda *a, **k: None,
+                           "progress": lambda *a: None, "note": lambda *a: None})()
+    out = asyncio.run(s._serve_stream(sink, _Client(), "sid1", "0-0", "OURS", _Exec()))
+    assert out == "done"
+    assert events.count(("run", "read_file")) == 1
+    assert events.count(("ack", "r1")) == 2
+    assert events.count(("result", "r1", True)) == 2
+
+
+def test_post_ack_retries_transient_status_and_401_refresh():
+    import webbee.session as S
+
+    s = S.AgentSession(cfg=None, token_provider=None, workspace_root=".")
+    tokens = {"t": "old"}
+
+    async def _tok():
+        return tokens["t"]
+
+    async def _refresh():
+        tokens["t"] = "fresh"
+        return "fresh"
+
+    _tok.force_refresh = _refresh
+    s.token_provider = _tok
+    s._ack_delays = (0.0, 0.0)
+
+    statuses = [502, 401, 200]
+    seen_auth = []
+
+    class _Client:
+        async def post(self, url, json=None, headers=None):
+            seen_auth.append((headers or {}).get("Authorization"))
+            st = statuses.pop(0)
+            return type("_R", (), {"status_code": st})()
+
+    ok = asyncio.run(s._post_ack(_Client(), "sid1", "r1"))
+    assert ok is True
+    assert seen_auth == ["Bearer old", "Bearer old", "Bearer fresh"]
 
 
 def test_a_request_of_another_turn_is_neither_run_nor_acknowledged(monkeypatch):

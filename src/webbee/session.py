@@ -918,8 +918,14 @@ class AgentSession:
                     rid = frame.get("req_id")
                     tool = str(frame.get("tool", "") or "")
                     if rid in in_flight:
-                        # Already taken and running: never ack or execute twice; repost once ready.
+                        # Already taken and running: never execute twice, but ack re-sent
+                        # requests immediately (after reconnect/wake, kernel waits on ack/result)
+                        # and repost result once ready.
                         pending_reposts[rid] = pending_reposts.get(rid, 0) + 1
+                        if frame.get("ack"):
+                            _at = asyncio.create_task(self._post_ack(client, session_id, rid))
+                            repost_tasks.add(_at)
+                            _at.add_done_callback(repost_tasks.discard)
                     elif rid in seen:
                         seen.move_to_end(rid)
                         _rt = asyncio.create_task(_repost_cached(seen[rid], tool))
@@ -1275,23 +1281,50 @@ class AgentSession:
         return ""
 
     _result_delays = (0.5, 2.0, 5.0)   # class attr — tests override per instance
+    _ack_delays = (0.2, 0.8)           # class attr — tests override per instance
     _ack_timeout = 5.0                 # the word is small; a slow post must not hold the tool back
 
     async def _post_ack(self, client, session_id: str, req_id) -> bool:
         """Tell the kernel this terminal TOOK a request, before the tool runs (2026-11-26: a request the
         terminal never answered held its session 18 minutes -- between "sent" and "began" there was no fact).
         It goes by the door a result takes, as ``{"state": "ack"}`` -- no outcome in it, so it is never read as
-        the result. One try and a short bound: the result itself follows by ``_post_result`` with its retries,
-        and a kernel that heard no word sends the request again (the seen-dict dedups). Never raises."""
-        try:
-            headers = await self._headers()
-            r = await asyncio.wait_for(
-                client.post(f"/v1/agent/sessions/{session_id}/result",
-                            json={"req_id": req_id, "result": {"state": "ack"}}, headers=headers),
-                timeout=self._ack_timeout)
-            return 200 <= int(getattr(r, "status_code", 0) or 0) < 300
-        except Exception:
+        the result. Retries transient network/5xx/timeout errors and a single 401 refresh; a tool still runs
+        even if the ack cannot be delivered."""
+        url = f"/v1/agent/sessions/{session_id}/result"
+        payload = {"req_id": req_id, "result": {"state": "ack"}}
+        refreshed = False
+        delays = [0.0, *self._ack_delays]
+        transient = (*_transient_exceptions(), asyncio.TimeoutError)
+        while delays:
+            delay = delays.pop(0)
+            if delay:
+                await asyncio.sleep(delay)
+            try:
+                headers = await self._headers()
+                r = await asyncio.wait_for(
+                    client.post(url, json=payload, headers=headers),
+                    timeout=self._ack_timeout)
+            except transient:
+                continue
+            except Exception:
+                return False
+            status = int(getattr(r, "status_code", 0) or 0)
+            if 200 <= status < 300:
+                return True
+            if status == 401 and not refreshed:
+                refreshed = True
+                _fr = getattr(self.token_provider, "force_refresh", None)
+                if _fr is not None:
+                    try:
+                        await _fr()
+                    except Exception:
+                        pass
+                delays.insert(0, 0.0)
+                continue
+            if _is_transient_status(status):
+                continue
             return False
+        return False
 
     async def _post_result(self, client, session_id: str, out: dict, *, sink=None, tool: str = "") -> bool:
         """POST one result under its req_id; True once a 2xx took it. Never
