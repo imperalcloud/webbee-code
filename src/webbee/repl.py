@@ -2343,7 +2343,7 @@ async def run_repl(cfg, mode: str = "default", *, once: bool = False, sink=None,
             label_getter=lambda: slot.label,
             attach_turn=lambda attach_info: _attach_turn_on(slot, attach_info),
             is_superseded=lambda: bool(getattr(slot.agent, "superseded", False)),
-            client=shared_client, slot_id=slot.slot_id, initial_delay=offset))
+            client=shared_client, slot_id=slot.slot_id, initial_delay=offset, ack=True))
         slot.bg_tasks.append(task)
         _spawn_slot_jobwatch(slot)
         if use_dock:

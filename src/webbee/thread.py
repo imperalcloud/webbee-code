@@ -66,7 +66,7 @@ async def fetch_recent_thread(cfg, token_provider, session_id: str, *, client=No
 
 
 async def fetch_pending_steer(cfg, token_provider, session_id: str, *, client=None,
-                              mode: str = "", label: str = "") -> dict:
+                              mode: str = "", label: str = "", reader: str = "") -> dict:
     """Drain this user's pending-steer state (idle-steer pickup, liveness v2
     §B + full-queue-layer mode adoption) -- the /thread endpoint's sibling,
     same auth. Returns the gateway payload verbatim:
@@ -110,10 +110,26 @@ async def fetch_pending_steer(cfg, token_provider, session_id: str, *, client=No
     if label:
         from urllib.parse import quote
         params.append(f"label={quote(label)}")
+    if reader:
+        # inbox schema I v1: the item stays in flight until acked (ack_pending_steer) instead of being popped; a
+        # gateway without ack ignores both params and hands the item over destructively, as before
+        from urllib.parse import quote
+        params.append(f"ack=1&reader={quote(reader)}")
     if params:
         path += "?" + "&".join(params)
     r = await _request(cfg, client, "GET", path, token=token)
     return r.json() or {}
+
+
+async def ack_pending_steer(cfg, token_provider, session_id: str, iid: str, reader: str, *,
+                            shown: str = "context", client=None) -> bool:
+    """Inbox schema I v1: the item ``iid`` reached this reader -- the gateway removes it from flight for good (and,
+    for an agent message, records the delivery with the kernel). Idempotent on the gateway. Non-swallowing like its
+    siblings: the poller wraps it (an unacked item is redelivered and deduped by iid, nothing is lost)."""
+    token = await token_provider()
+    r = await _request(cfg, client, "POST", f"/v1/agent/sessions/{session_id}/pending-steer/ack", token=token,
+                       json={"iid": iid, "reader": reader, "shown": shown})
+    return bool((r.json() or {}).get("ok"))
 
 
 async def inject_to_session(cfg, token_provider, session_id: str, text: str,

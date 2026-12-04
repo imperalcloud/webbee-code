@@ -107,6 +107,7 @@ async def poll_idle_steer(cfg, token_provider, *, workspace: str, is_busy,
                           initial_delay: float = 0.0,
                           attach_turn=None,
                           is_superseded=None,
+                          ack: bool = False,
                           _monotonic=None,
                           _wall=None) -> None:
     """Run forever (until cancelled): every ~`interval`s of idle time, drain
@@ -205,12 +206,19 @@ async def poll_idle_steer(cfg, token_provider, *, workspace: str, is_busy,
     backoff multiplier applies to whichever base is active. `_monotonic` is a
     test seam (defaults to time.monotonic)."""
     from webbee.http import WakeDetector, close_idle_connections
-    from webbee.thread import fetch_pending_steer
+    from webbee.thread import ack_pending_steer, fetch_pending_steer
+    import os
+    import socket
     import time
+    # inbox schema I v1 (``ack``): this poller is one reader; an item it took is acked once it is handed to the turn,
+    # and a redelivered one (its ack was lost) is acked again, never run twice
+    reader = f"webbee:{socket.gethostname()}:{os.getpid()}:{slot_id or '0'}"[:80] if ack else ""
+    handed: deque = deque(maxlen=500)
     now = _monotonic or time.monotonic
     wall_fn = _wall or time.time
     woke = WakeDetector(wall=wall_fn, mono=now)
     derived = ""
+    polled_sid = ""
     backlog: deque = deque()
     failures = 0    # consecutive fetch/auth failures -> backoff (a logged-out
                     # terminal must not hammer the token-refresh path every 4s)
@@ -248,7 +256,10 @@ async def poll_idle_steer(cfg, token_provider, *, workspace: str, is_busy,
                 label = label_getter() if label_getter is not None else ""
                 if label:
                     fetch_kw["label"] = label
+                if reader:
+                    fetch_kw["reader"] = reader
                 payload = await fetch_pending_steer(cfg, token_provider, sid, **fetch_kw) or {}
+                polled_sid = sid
                 if payload.get("items"):
                     last_active = now()  # a successful drain = activity
                 backlog.extend(payload.get("items") or [])
@@ -283,8 +294,22 @@ async def poll_idle_steer(cfg, token_provider, *, workspace: str, is_busy,
                 backlog.appendleft(item)  # a local line won the race -- defer, don't drop
                 continue
             last_active = now()          # an item arrived = activity
-            await _await_turn(submit(text, str(item.get("surface") or "telegram"),
-                                     str(item.get("iid") or "")))
+            iid = str(item.get("iid") or "")
+            if reader and iid:
+                # acked as it is handed to the turn, not after the turn: a turn runs longer than the gateway's
+                # in-flight deadline (60 s), and an item still in flight would be redelivered mid-turn
+                seen_before = iid in handed
+                handed.append(iid)
+                try:
+                    kw = {"client": client} if client is not None else {}
+                    await ack_pending_steer(cfg, token_provider, polled_sid, iid, reader, **kw)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    pass                 # unacked: redelivered later, then deduped by iid here
+                if seen_before:
+                    continue             # a redelivered item already run here: acked again, never run twice
+            await _await_turn(submit(text, str(item.get("surface") or "telegram"), iid))
         except asyncio.CancelledError:
             raise
         except Exception:
