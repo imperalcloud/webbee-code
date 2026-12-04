@@ -106,6 +106,7 @@ async def poll_idle_steer(cfg, token_provider, *, workspace: str, is_busy,
                           slot_id: str = "",
                           initial_delay: float = 0.0,
                           attach_turn=None,
+                          is_superseded=None,
                           _monotonic=None,
                           _wall=None) -> None:
     """Run forever (until cancelled): every ~`interval`s of idle time, drain
@@ -223,6 +224,8 @@ async def poll_idle_steer(cfg, token_provider, *, workspace: str, is_busy,
             if woke.check():
                 await close_idle_connections(client)
                 failures = 0
+            if is_superseded is not None and is_superseded():
+                continue
             if is_busy():
                 last_active = now()      # a running turn = activity
                 continue

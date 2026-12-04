@@ -24,6 +24,7 @@ _HELP = """Commands:
   /tabs              list open tabs
   /rename <name>     rename the active tab (sticks -- auto-naming won't override it)
   /attach <path>     attach a local file (or several, space-separated/glob) to the next message
+  /takeover          reclaim control of a paused/superseded conversation
   /queue [clear]     messages queued while Webbee works (clear drops them all)
   /steps [N]         last turn's steps; N expands one (also: Up/Down + Enter)
   /jobs              background jobs of this session on this machine
@@ -109,6 +110,8 @@ def dispatch(line: str, ctx: CommandContext) -> SlashResult:
     if cmd == "/attach":
         return SlashResult(handled=True, action="attach",
                            arg=(" ".join(args) if args else ""))
+    if cmd == "/takeover":
+        return SlashResult(handled=True, action="takeover")
     if cmd == "/new":
         return SlashResult(handled=True, action="new_tab", arg=(" ".join(args) if args else ""))
     if cmd == "/tab":

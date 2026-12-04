@@ -181,6 +181,8 @@ async def stream_frames(client, session_id: str, headers_provider, *,
                         if frame is not None:
                             clean_delay = _CLEAN_CLOSE_BASE
                             yield frame
+                            if frame.get("type") == "superseded":
+                                return
                 finally:
                     if anext_task is not None:
                         if not anext_task.done():

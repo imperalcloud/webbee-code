@@ -326,7 +326,7 @@ class AgentSession:
 
     def __init__(self, cfg, token_provider, workspace_root: str, mode: str = "default", intel=None,
                  shadow=None, slot_id: str = "", model_tier: str = "", imperal_id: str = "",
-                 client=None) -> None:
+                 client=None, instance_id: "str | None" = None) -> None:
         self.cfg = cfg
         self.token_provider = token_provider
         self.workspace_root = workspace_root
@@ -354,6 +354,49 @@ class AgentSession:
         # tab's own short slot_id rides the body as `slot`, and the gateway
         # mints an `-s{slot}`-suffixed session id from it.
         self.slot_id = slot_id
+        # One-executor identity: process-stable id sent on SSE /stream and
+        # POST /result as `X-Webbee-Instance` so the gateway enforces a single
+        # active executor per session while allowing seamless same-window reconnects.
+        from webbee.instance_lock import get_instance_id
+        self.instance_id: str = get_instance_id() if instance_id is None else str(instance_id)
+        self.superseded: bool = False
+        self._session_lock = None
+        self._session_lock_sid: str = ""
+        self._session_lock_holder: str = ""
+
+    def acquire_session_lock(self, session_id: str) -> bool:
+        """Acquire this session's local per-conversation flock (idempotent for
+        the same session_id on this AgentSession). Returns True when acquired
+        (or already held by this AgentSession), False when another tab/process
+        currently holds it."""
+        sid = str(session_id or "").strip()
+        if not sid:
+            self._session_lock_holder = ""
+            return True
+        if self._session_lock is not None and self._session_lock_sid == sid:
+            self._session_lock_holder = ""
+            return True
+        self.release_session_lock()
+        from webbee.instance_lock import acquire_session
+        lock = acquire_session(sid)
+        if lock.held:
+            self._session_lock_holder = lock.holder_label()
+            return False
+        self._session_lock = lock
+        self._session_lock_sid = sid
+        self._session_lock_holder = ""
+        return True
+
+    def release_session_lock(self) -> None:
+        """Release the local per-conversation flock if held. Never raises."""
+        lock = self._session_lock
+        self._session_lock = None
+        self._session_lock_sid = ""
+        if lock is not None:
+            try:
+                lock.close()
+            except Exception:
+                pass
 
     def _file_client_factory(self):
         """Zero-arg callable -> ImperalClient, for read_file's native-document
@@ -409,6 +452,16 @@ class AgentSession:
     async def _headers(self) -> dict:
         token = await self.token_provider()
         return {"Authorization": f"Bearer {token}"}
+
+    async def _executor_headers(self) -> dict:
+        """Auth headers plus `X-Webbee-Instance` for executor-bound endpoints
+        (`GET .../stream` and `POST .../result`), keeping `_headers()` exact
+        for non-executor calls like `/cancel`."""
+        headers = await self._headers()
+        inst = str(getattr(self, "instance_id", "") or "").strip()
+        if inst:
+            headers = {**headers, "X-Webbee-Instance": inst}
+        return headers
 
     async def _post_switch(self, door: str, body: dict) -> bool:
         """The one way a switch made in the terminal reaches the session that is already running: a POST to the
@@ -610,7 +663,8 @@ class AgentSession:
             return await self._serve_stream(sink, client, session_id, start_id, task_id,
                                             executor, marathon=marathon)
 
-    async def attach(self, sink, *, task_id: str, start_id: str, marathon: bool = True) -> str:
+    async def attach(self, sink, *, task_id: str, start_id: str, marathon: bool = True,
+                     session_id: str = "", force_takeover: bool = False) -> str:
         """Attach-on-poll (idle terminal picks up a kernel-dispatched task):
         NO start POST. A marathon turn woken by a panel/Telegram message
         while this terminal sat idle can dispatch a local tool_request/
@@ -635,18 +689,40 @@ class AgentSession:
         from webbee.steer import derive_session_id
         from webbee.tools import LocalToolExecutor
 
-        session_id = await derive_session_id(
+        sid = str(session_id or "").strip() or await derive_session_id(
             self.cfg, self.token_provider, self.workspace_root,
             marathon=marathon, slot_id=self.slot_id)
         executor = LocalToolExecutor(self.workspace_root, indexer=self._intel,
                                      shadow=self._shadow,
                                      client_factory=self._file_client_factory())
         async with self._http_client(timeout=60) as client:         # keepalive: reuse shared pool or scoped client
-            return await self._serve_stream(sink, client, session_id, start_id, task_id,
-                                            executor, marathon=marathon)
+            return await self._serve_stream(sink, client, sid, start_id, task_id,
+                                            executor, marathon=marathon,
+                                            force_takeover=force_takeover)
+
+    async def takeover(self, sink, *, session_id: str = "", task_id: str = "",
+                       start_id: str = "0-0", marathon: bool = True) -> str:
+        """Explicit user-requested takeover of a paused/superseded conversation.
+
+        Connects to the gateway stream with this process's `X-Webbee-Instance`
+        (bypassing the local flock refusal) so the gateway atomically transfers
+        the sole-executor lease here and sends `superseded` to the previous
+        window.
+        """
+        sid = str(session_id or self.session_id or "").strip()
+        self.superseded = False
+        return await self.attach(
+            sink,
+            task_id=task_id,
+            start_id=start_id,
+            marathon=marathon,
+            session_id=sid,
+            force_takeover=True,
+        )
 
     async def _serve_stream(self, sink, client, session_id: str, start_id: str,
-                            task_id: str, executor, *, marathon: bool = False) -> str:
+                            task_id: str, executor, *, marathon: bool = False,
+                            force_takeover: bool = False) -> str:
         """The frame-loop phase of ONE coding turn -- factored out of `run()`
         (behavior-preserving split) so `attach()` (no start POST at all --
         see there) can drive the identical loop against a session id it
@@ -657,6 +733,17 @@ class AgentSession:
         RIGHT turn's id regardless of which caller reached this point."""
         self.session_id = session_id
         self._task_id = task_id
+        if not self.acquire_session_lock(session_id) and not force_takeover:
+            self.superseded = True
+            self.last_end = "locked_locally"
+            who = f" ({self._session_lock_holder})" if self._session_lock_holder else ""
+            self._tell(
+                sink,
+                f"⚠ this session is already held by another terminal{who} "
+                "— paused here (press Ctrl+R or run /takeover to take it back)",
+            )
+            return ""
+        self.superseded = False
         self.steps = deque(maxlen=200)
         if getattr(self, "model_tier", ""):
             try:
@@ -693,7 +780,7 @@ class AgentSession:
         from webbee.stream import stream_frames
         _fr = getattr(self.token_provider, "force_refresh", None)
         _rc = getattr(sink, "reconnecting", None)
-        stream = stream_frames(client, session_id, self._headers, start_id=start_id,
+        stream = stream_frames(client, session_id, self._executor_headers, start_id=start_id,
                                force_refresh=_fr, on_retry=_rc)
         # Liveness A: explicit __anext__ pulls (not `async for`) so a
         # pending local consent can RACE the stream. Between iterations at
@@ -825,10 +912,14 @@ class AgentSession:
                     _remember(seen, req_rid, req_out)
                 _sw_set(req_sid, f"post the result of {req_tool}")
                 try:
-                    await self._post_result(client, session_id, req_out, sink=sink, tool=req_tool)
-                    while pending_reposts.get(req_rid, 0) > 0:
+                    ok_posted = await self._post_result(client, session_id, req_out, sink=sink, tool=req_tool)
+                    if self.superseded:
+                        return
+                    while ok_posted and pending_reposts.get(req_rid, 0) > 0:
                         pending_reposts[req_rid] -= 1
-                        await self._post_result(client, session_id, req_out, sink=sink, tool=req_tool)
+                        ok_posted = await self._post_result(client, session_id, req_out, sink=sink, tool=req_tool)
+                        if self.superseded:
+                            return
                 finally:
                     _sw_set(req_sid, "")
                 _last_own, _quiet_noted = loop.time(), False
@@ -883,6 +974,21 @@ class AgentSession:
                     except StopAsyncIteration:
                         break
                 ftype = frame.get("type")
+
+                if ftype == "superseded":
+                    self.superseded = True
+                    self.last_end = "superseded"
+                    self.release_session_lock()
+                    self._tell(
+                        sink,
+                        "⚠ this session continued in another terminal "
+                        "— paused here (press Ctrl+R or run /takeover to take it back)",
+                    )
+                    return ""
+
+                if force_takeover and self._session_lock is None:
+                    # Opportunistically claim the local flock once the superseded window releases it.
+                    self.acquire_session_lock(session_id)
 
                 # A frame from a DIFFERENT turn on the shared persistent stream
                 # (task_id absent on legacy kernels -> treated as own). C7 safety:
@@ -1277,6 +1383,7 @@ class AgentSession:
                 clear_answer_delta(sink)
             if carry_task is not None:
                 await _retire(carry_task)
+            self.release_session_lock()
 
         return ""
 
@@ -1300,7 +1407,7 @@ class AgentSession:
             if delay:
                 await asyncio.sleep(delay)
             try:
-                headers = await self._headers()
+                headers = await self._executor_headers()
                 r = await asyncio.wait_for(
                     client.post(url, json=payload, headers=headers),
                     timeout=self._ack_timeout)
@@ -1311,6 +1418,10 @@ class AgentSession:
             status = int(getattr(r, "status_code", 0) or 0)
             if 200 <= status < 300:
                 return True
+            if status == 409:
+                self.superseded = True
+                self.release_session_lock()
+                return False
             if status == 401 and not refreshed:
                 refreshed = True
                 _fr = getattr(self.token_provider, "force_refresh", None)
@@ -1346,7 +1457,7 @@ class AgentSession:
             if delay:
                 await asyncio.sleep(delay)
             try:
-                headers = await self._headers()
+                headers = await self._executor_headers()
                 r = await client.post(url, json=out, headers=headers)
             except Exception as e:
                 last, verdict = type(e).__name__, False
@@ -1354,6 +1465,10 @@ class AgentSession:
             status = int(getattr(r, "status_code", 0) or 0)
             if 200 <= status < 300:
                 return True
+            if status == 409:
+                self.superseded = True
+                self.release_session_lock()
+                return False
             last = f"{status} {getattr(r, 'reason_phrase', '') or ''}".strip()
             if status == 401 and not refreshed:
                 refreshed = True
@@ -1383,7 +1498,7 @@ class AgentSession:
             note = {"req_id": rid, "result": {
                 "ok": False, "content": f"result could not be delivered: {last}, {size} bytes"}}
             try:
-                headers = await self._headers()
+                headers = await self._executor_headers()
                 r = await client.post(url, json=note, headers=headers)
                 if 200 <= int(getattr(r, "status_code", 0) or 0) < 300:
                     self._tell(sink, f"⚠ the result of {tool or 'a tool'} could not be delivered ({last}, "

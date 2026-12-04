@@ -149,6 +149,8 @@ class SessionSlot:
                 return "▶"
         except Exception:
             pass
+        if getattr(self.agent, "superseded", False):
+            return "⏸"
         return "○"
 
 

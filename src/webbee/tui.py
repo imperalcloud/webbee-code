@@ -367,7 +367,8 @@ def build_toolbar(mode: str, tokens: int, credits: int, *, busy: bool = False,
                   reconnecting: int = 0, width: int = 0, live: str = "",
                   tier: str = "", tier_now: "float | None" = None, jobs: int = 0,
                   can_background: bool = False,
-                  room_text: str = "", room_kind: str = "") -> list:
+                  room_text: str = "", room_kind: str = "",
+                  superseded: bool = False) -> list:
     """The status line under the pinned input box, as prompt_toolkit formatted
     text (per-segment styled). Four states: consent (awaiting a reply),
     reconnecting (the stream transport is down mid-turn — honest, not a fake
@@ -390,6 +391,11 @@ def build_toolbar(mode: str, tokens: int, credits: int, *, busy: bool = False,
         frags += q
         frags.append(("class:tb.dim", "   ·   Esc/Ctrl-C to stop"))
         return frags
+    if superseded and not busy:
+        return [
+            ("class:tb.consent", "  ⏸ paused · taken over by another window"),
+            ("class:tb.dim", "   ·   Ctrl+R or /takeover to reclaim · Ctrl+T new tab"),
+        ]
     # ONE order of zones in every state (the owner 2026-11-26: the tray must be tidy and thought through): who
     # works (mode · model, both clickable), what happens now, what it cost, one hint. Groups stand apart by
     # "   ·   ", the parts of one group by " · " -- a thing keeps its place whether a turn runs or not.
@@ -974,7 +980,7 @@ async def run_session(*, slots, on_line, on_cycle, on_tier_cycle=None,
                       home_input=None, cancel_slot=None, ui_hooks=None,
                       on_switch=None, on_new=None, on_paste=None,
                       live=None, update_state=None, job_keys=None,
-                      room_actions=None) -> bool:
+                      room_actions=None, on_takeover=None) -> bool:
     """The full-screen dock: EVERYTHING visible resolves `slots.active()` AT
     CALL TIME (W4a Task 3 — the single most structural change of the
     multisession-tabs wave: no more one session's objects captured once at
@@ -1385,6 +1391,19 @@ async def run_session(*, slots, on_line, on_cycle, on_tier_cycle=None,
         # repl._open_new_tab). Home stays reachable by clicking its ◆ chip or
         # Alt+1-style switch (footer legend reminds muscle-memory users).
         _new_tab_click()
+
+    _can_takeover = Condition(
+        lambda: (
+            on_takeover is not None
+            and _a().kind != "home"
+            and bool(getattr(_a().agent, "superseded", False))
+        )
+    )
+
+    @kb.add("c-r", filter=_can_takeover)
+    def _takeover_key(event):
+        get_app().create_background_task(on_takeover(_a()))
+        event.app.invalidate()
 
     def _middle_paste() -> None:
         # webbee-code-mouse-middle-click-paste-v1: X11/Linux middle-click ->
@@ -1839,7 +1858,8 @@ async def run_session(*, slots, on_line, on_cycle, on_tier_cycle=None,
                                       jobs=int(getattr(slot, "jobs_running", 0) or 0),
                                       can_background=_can_background(slot),
                                       room_text=room_text,
-                                      room_kind=room_kind)
+                                      room_kind=room_kind,
+                                      superseded=bool(getattr(slot.agent, "superseded", False)))
             else:
                 # Home has no sink of its OWN, but it is the dock's summary
                 # page: show the SESSION TOTAL across every open tab (0.3.36)

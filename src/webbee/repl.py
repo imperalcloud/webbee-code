@@ -45,8 +45,20 @@ async def run_headless(cfg, mode: str, goal: str, *, marathon: bool, sink=None, 
     from webbee.tokens import make_token_provider
     token_provider = make_token_provider(cfg, auth)
 
+    headless_lock = None
+    headless_slot_id = ""
     if agent_factory is None:
-        agent_factory = lambda c, tp, ws, m: AgentSession(c, tp, ws, m)  # noqa: E731
+        try:
+            from uuid import uuid4
+            from webbee import instance_lock as _instance_lock
+            from webbee.repo import compute_repo_key, find_repo_root
+            repo_key = await asyncio.to_thread(lambda: compute_repo_key(find_repo_root(workspace)))
+            headless_lock = _instance_lock.acquire(repo_key)
+            if headless_lock.held:
+                headless_slot_id = uuid4().hex[:6]
+        except Exception:
+            headless_lock = None
+        agent_factory = lambda c, tp, ws, m: AgentSession(c, tp, ws, m, slot_id=headless_slot_id)  # noqa: E731
     agent = agent_factory(cfg, token_provider, workspace, mode)
 
     sink._active_mode = mode
@@ -70,6 +82,15 @@ async def run_headless(cfg, mode: str, goal: str, *, marathon: bool, sink=None, 
                                 severity="error", fallback=f"Error: {type(e).__name__}: {e}")
         sink.end_turn("")   # clear busy: a stuck 'working' also starves the idle-steer poller
         return ""
+    finally:
+        _rel = getattr(agent, "release_session_lock", None)
+        if callable(_rel):
+            try:
+                _rel()
+            except Exception:
+                pass
+        if headless_lock is not None:
+            headless_lock.close()
     sink.end_turn(text)
     # one plain last line for whoever drives a headless run (the field gate reads only this and the files): how the
     # turn ended as the kernel said it -- nothing when the kernel did not say
@@ -218,7 +239,7 @@ def _slot_ctx(slot: SessionSlot, *, logged_in: bool, slots=None) -> CommandConte
 _HOME_GATED_ACTIONS = frozenset({
     "steps", "step_detail", "checkpoints", "rollback", "notify", "mode",
     "model_tier", "queue", "queue_clear", "queue_drop", "queue_edit",
-    "rename", "attach", "jobs", "job", "background", "room",
+    "rename", "attach", "takeover", "jobs", "job", "background", "room",
 })
 
 _HOME_GATE_NOTE = "open a session tab first — Ctrl+T or type a task"
@@ -538,6 +559,12 @@ def _cancel_slot(slot: SessionSlot) -> None:
     for t in slot.bg_tasks:
         if t is not None and not t.done():
             t.cancel()
+    _rel = getattr(slot.agent, "release_session_lock", None) if slot.agent is not None else None
+    if callable(_rel):
+        try:
+            _rel()
+        except Exception:
+            pass
 
 
 async def _resources_bundle(cfg, workspace: str, resources: WorkspaceResources,
@@ -587,6 +614,7 @@ async def restore_tabs(workspace: str, slots, make_slot, *, sessions_fn=None,
     tabs restored", never to a failed boot. Returns how many tabs it opened.
     """
     from webbee.active_sessions import plan_tab_restore
+    from webbee.instance_lock import is_session_held
     from webbee.tab_store import load_tabs
     opened = 0
     try:
@@ -604,6 +632,9 @@ async def restore_tabs(workspace: str, slots, make_slot, *, sessions_fn=None,
     for rec in plan[1:]:
         if limit and opened >= limit:
             break
+        rec_sid = str(rec.get("session_id") or "")
+        if rec_sid and is_session_held(rec_sid):
+            continue        # another running Webbee window already owns this conversation
         try:
             slot = await make_slot(rec)
         except Exception:
@@ -1685,8 +1716,16 @@ async def run_repl(cfg, mode: str = "default", *, once: bool = False, sink=None,
                 else:
                     _say(slot, "Usage: /room [open <name> [goal]|join <room> <role>|leave <room>|list]")
                 return "continue"
+            if res.action == "takeover":
+                await _takeover_turn_on(slot)
+                return "continue"
             if res.message:
                 _say(slot, res.message)
+            return "continue"
+
+        if getattr(slot.agent, "superseded", False):
+            _say(slot, "⏸ this conversation is paused because another Webbee window took over — "
+                       "run /takeover (or Ctrl+R) to reclaim it, or Ctrl+T to open a new tab")
             return "continue"
 
         # A task for the agent. A drained type-ahead line minted for a
@@ -2050,6 +2089,69 @@ async def run_repl(cfg, mode: str = "default", *, once: bool = False, sink=None,
         else:
             await coro
 
+    async def _takeover_turn_on(slot: SessionSlot) -> None:
+        """Explicit user-requested takeover (`/takeover` or Ctrl+R): reclaims
+        sole-executor control of `slot`'s conversation via the gateway lease,
+        causing any other window still streaming that session to receive
+        `superseded` and pause cleanly."""
+        if slot.agent is None:
+            _say(slot, _HOME_GATE_NOTE)
+            return
+        sid = str(getattr(slot.agent, "session_id", "") or "").strip()
+        if not sid:
+            _say(slot, "nothing to take over in this tab yet — send a task or open a new tab")
+            return
+        takeover_fn = getattr(slot.agent, "takeover", None)
+        if not callable(takeover_fn):
+            _say(slot, "takeover is not supported by this session")
+            return
+
+        async def _drive() -> None:
+            _sink = slot.sink
+            _sink._active_mode = slot.mode
+            _tier = getattr(slot.agent, "model_tier", "") or ""
+            if _tier:
+                _sink._active_tier = str(_tier)
+            _sink.begin_turn()
+            _note = getattr(_sink, "note", None)
+            if _note is not None:
+                _note("⚡ reclaiming control of this conversation...")
+            try:
+                text = await takeover_fn(_sink, session_id=sid, marathon=not once)
+            except (KeyboardInterrupt, asyncio.CancelledError):
+                _sink.abort()
+                _emit_error_or_note(_sink, "Interrupted.", severity="warning", glyph_key="pause")
+                _sink.end_turn("")
+                return
+            except Exception as e:
+                _mark = getattr(_sink, "mark_turn_failed", None)
+                if _mark is not None:
+                    _mark()
+                if type(e).__name__ in ("StreamAuthError", "NotLoggedInError"):
+                    _emit_error_or_note(
+                        _sink,
+                        "Session expired or access revoked — run /login to sign in again.",
+                        severity="error",
+                        source="auth",
+                    )
+                else:
+                    _emit_error_or_note(
+                        _sink,
+                        f"{type(e).__name__}: {e}",
+                        severity="error",
+                        fallback=f"Error: {type(e).__name__}: {e}",
+                    )
+                _sink.end_turn("")
+                return
+            _sink.end_turn(text)
+
+        coro = _drive()
+        start_attach_in = ui_hooks.get("start_attach_in")
+        if start_attach_in is not None:
+            await start_attach_in(slot, coro)
+        else:
+            await coro
+
     async def _stop_active_turn() -> None:
         """tui.run_session's `stop_turn` leg (Esc/Ctrl-C) -- resolves the
         ACTIVE slot's agent AT CALL TIME (W4a Task 3: the injected callable
@@ -2240,6 +2342,7 @@ async def run_repl(cfg, mode: str = "default", *, once: bool = False, sink=None,
             mode_getter=lambda: slot.mode,
             label_getter=lambda: slot.label,
             attach_turn=lambda attach_info: _attach_turn_on(slot, attach_info),
+            is_superseded=lambda: bool(getattr(slot.agent, "superseded", False)),
             client=shared_client, slot_id=slot.slot_id, initial_delay=offset))
         slot.bg_tasks.append(task)
         _spawn_slot_jobwatch(slot)
@@ -2434,23 +2537,32 @@ async def run_repl(cfg, mode: str = "default", *, once: bool = False, sink=None,
                 # the SAME factory /new uses. Awaited (not fire-and-forget) so
                 # the tab bar is already complete on the first frame instead of
                 # visibly popping in; every failure mode degrades to fewer tabs.
-                try:
-                    await restore_tabs(
-                        workspace, slots,
-                        lambda rec: _make_session_slot(
-                            cfg, token_provider,
-                            str(rec.get("workspace") or workspace),
-                            str(rec.get("mode") or mode), resources=resources,
-                            shared_client=shared_client, agent_factory=agent_factory,
-                            intel_factory=intel_factory, shadow_factory=shadow_factory,
-                            first=False, account=account),
-                        sessions_fn=lambda: __import__(
-                            "webbee.active_sessions", fromlist=["x"]
-                        ).fetch_active_sessions(cfg, token_provider),
-                        note=session_slot.sink.note if session_slot.sink else None,
-                        spawn_poller=_spawn_slot_poller)
-                except Exception:
-                    pass
+                # 0.3.37 + one-executor: reopen remembered tabs ONLY for the
+                # PRIMARY window of this repo. A secondary window opened in the
+                # same repo (`lock.held == True`) starts clean with its own
+                # parallel session tab and never steals or overwrites the
+                # primary window's `tabs-<repo>.jsonl`.
+                _is_secondary_window = bool(
+                    getattr(getattr(session_slot, "instance_lock", None), "held", False)
+                )
+                if not _is_secondary_window:
+                    try:
+                        await restore_tabs(
+                            workspace, slots,
+                            lambda rec: _make_session_slot(
+                                cfg, token_provider,
+                                str(rec.get("workspace") or workspace),
+                                str(rec.get("mode") or mode), resources=resources,
+                                shared_client=shared_client, agent_factory=agent_factory,
+                                intel_factory=intel_factory, shadow_factory=shadow_factory,
+                                first=False, account=account),
+                            sessions_fn=lambda: __import__(
+                                "webbee.active_sessions", fromlist=["x"]
+                            ).fetch_active_sessions(cfg, token_provider),
+                            note=session_slot.sink.note if session_slot.sink else None,
+                            spawn_poller=_spawn_slot_poller)
+                    except Exception:
+                        pass
 
                 _live_state: dict = {"text": ""}
                 home_slot.bg_tasks.append(asyncio.ensure_future(
@@ -2534,15 +2646,22 @@ async def run_repl(cfg, mode: str = "default", *, once: bool = False, sink=None,
                             "leave": lambda s, rid: _schedule_room_task(s, _room_leave_slot(s, rid)),
                             "open": lambda s, name, goal: _schedule_room_task(s, _room_open_slot(s, name, goal)),
                         },
+                        on_takeover=_takeover_turn_on,
                     )
                 finally:
-                    # 0.3.37: remember the tab layout BEFORE teardown, while the
-                    # slots (and their agents' session ids) are still intact.
-                    # In `finally` so an accidental exit, Ctrl-D and a crash all
-                    # remember equally -- the whole point is that closing the
-                    # terminal stops being destructive.
-                    _save_tab_layout(workspace, slots)
+                    # 0.3.37 + one-executor: remember the tab layout BEFORE
+                    # teardown ONLY for the primary window (a secondary window
+                    # must not overwrite the primary window's tabs.jsonl).
+                    if not _is_secondary_window:
+                        _save_tab_layout(workspace, slots)
                     _cancel_background()
+                    for _s in list(slots.slots):
+                        _rel = getattr(getattr(_s, "agent", None), "release_session_lock", None)
+                        if callable(_rel):
+                            try:
+                                _rel()
+                            except Exception:
+                                pass
                     # Part C: release the per-repo instance lock (if this
                     # process actually acquired one -- None on a secondary
                     # instance or a lock-unavailable filesystem) so a FUTURE
@@ -2624,6 +2743,13 @@ async def run_repl(cfg, mode: str = "default", *, once: bool = False, sink=None,
     finally:
         _save_tab_layout(workspace, slots)   # 0.3.37, see the dock path above
         _cancel_background()
+        for _s in list(slots.slots):
+            _rel = getattr(getattr(_s, "agent", None), "release_session_lock", None)
+            if callable(_rel):
+                try:
+                    _rel()
+                except Exception:
+                    pass
         if shared_client is not None:
             try:
                 await shared_client.aclose()
