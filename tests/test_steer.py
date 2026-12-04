@@ -914,9 +914,9 @@ def test_poll_wake_closes_idle_connections_and_resets_backoff(monkeypatch):
 
 # ── inbox schema I v1: ack, redelivery ────────────────────────────────────────
 
-def test_poll_with_ack_asks_as_a_reader_acks_on_hand_over_and_never_runs_a_redelivery_twice(monkeypatch):
-    """Inbox schema I v1: the item stays in flight until acked; it is acked as it is handed to the turn (a turn outlives
-    the 60 s in-flight deadline), and a redelivered one (lost ack) is acked again but not run again."""
+def test_poll_with_ack_acks_when_the_kernel_accepts_the_turn_and_never_runs_a_redelivery_twice(monkeypatch):
+    """Inbox schema I v1: the item stays in flight until acked; it is acked when the kernel accepted the turn (the
+    start POST's 2xx), and a redelivered one (lost ack) is acked again but not run again."""
     import webbee.thread as TH
     queue = [{"items": [{"text": "push the fix", "surface": "telegram", "iid": "q.1"}]},
              {"items": [{"text": "push the fix", "surface": "telegram", "iid": "q.1", "redelivered": True,
@@ -934,8 +934,10 @@ def test_poll_with_ack_asks_as_a_reader_acks_on_hand_over_and_never_runs_a_redel
     monkeypatch.setattr(TH, "fetch_pending_steer", fake_fetch)
     monkeypatch.setattr(TH, "ack_pending_steer", fake_ack)
 
-    async def submit(text, surface, steer_iid=""):
+    async def submit(text, surface, steer_iid="", on_accepted=None):
         submitted.append((text, steer_iid))
+        assert not any(a[1] == steer_iid for a in acked)       # nothing acked before the kernel took the turn
+        await on_accepted()
 
     _drive(SP.poll_idle_steer(_Cfg(), _tp, workspace=".", is_busy=lambda: False, submit=submit,
                               live_session_id=lambda: "marathon-u-r1", interval=0.01, ack=True),
@@ -944,6 +946,31 @@ def test_poll_with_ack_asks_as_a_reader_acks_on_hand_over_and_never_runs_a_redel
     assert acked == [("marathon-u-r1", "q.1", "webbee"), ("marathon-u-r1", "q.1", "webbee"),
                      ("marathon-u-r1", "q.2", "webbee")]
     assert seen_kw[0]["reader"].startswith("webbee:")
+
+
+def test_a_turn_the_kernel_never_accepted_leaves_the_item_to_run_on_redelivery(monkeypatch):
+    import webbee.thread as TH
+    queue = [{"items": [{"text": "go", "surface": "telegram", "iid": "q.5"}]},
+             {"items": [{"text": "go", "surface": "telegram", "iid": "q.5", "redelivered": True, "tries": 2}]}]
+    acked, submitted = [], []
+
+    async def fake_fetch(cfg, tp, session_id, **kw):
+        return queue.pop(0) if queue else {"items": []}
+
+    async def fake_ack(cfg, tp, session_id, iid, reader, **kw):
+        acked.append(iid)
+    monkeypatch.setattr(TH, "fetch_pending_steer", fake_fetch)
+    monkeypatch.setattr(TH, "ack_pending_steer", fake_ack)
+
+    async def submit(text, surface, steer_iid="", on_accepted=None):
+        submitted.append(steer_iid)
+        if len(submitted) == 1:
+            raise RuntimeError("start POST failed: 502")         # never accepted, never acked
+        await on_accepted()
+    _drive(SP.poll_idle_steer(_Cfg(), _tp, workspace=".", is_busy=lambda: False, submit=submit,
+                              live_session_id=lambda: "marathon-u-r1", interval=0.01, ack=True),
+           until=lambda: len(submitted) >= 2)
+    assert submitted == ["q.5", "q.5"] and acked == ["q.5"]
 
 
 def test_poll_without_ack_sends_no_reader_and_acks_nothing(monkeypatch):
@@ -965,23 +992,3 @@ def test_poll_without_ack_sends_no_reader_and_acks_nothing(monkeypatch):
                               live_session_id=lambda: "marathon-u-r1", interval=0.01),
            until=lambda: submitted)
     assert submitted[0] == "q.9" and "reader" not in seen_kw[0]
-
-
-def test_a_failed_ack_still_runs_the_item_once(monkeypatch):
-    import webbee.thread as TH
-    submitted = []
-
-    async def fake_fetch(cfg, tp, session_id, **kw):
-        return {"items": [{"text": "go", "surface": "telegram", "iid": "q.3"}]}
-
-    async def fake_ack(*a, **kw):
-        raise RuntimeError("502")
-    monkeypatch.setattr(TH, "fetch_pending_steer", fake_fetch)
-    monkeypatch.setattr(TH, "ack_pending_steer", fake_ack)
-
-    async def submit(text, surface, steer_iid=""):
-        submitted.append(steer_iid)
-    _drive(SP.poll_idle_steer(_Cfg(), _tp, workspace=".", is_busy=lambda: False, submit=submit,
-                              live_session_id=lambda: "marathon-u-r1", interval=0.01, ack=True),
-           until=lambda: len(submitted) >= 1, timeout=0.5)
-    assert submitted.count("q.3") == 1          # redelivered copies are deduped by iid, never run twice

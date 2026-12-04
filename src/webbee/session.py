@@ -583,7 +583,7 @@ class AgentSession:
         return self._imperal_id
 
     async def run(self, task: str, sink, *, marathon: bool = False, goal: str = "",
-                  surface: str = "", steer_iid: str = "") -> str:
+                  surface: str = "", steer_iid: str = "", on_accepted=None) -> str:
         import httpx
         from uuid import uuid4
 
@@ -656,6 +656,12 @@ class AgentSession:
             resp = await _transient_retry(lambda: client.post(
                 "/v1/agent/sessions", json=body, headers=headers, **_post_kw))
             resp.raise_for_status()
+            if on_accepted is not None:
+                # the kernel took the turn (2xx): an idle-steer pickup acks its queue item now (inbox schema I v1),
+                # in the background -- the stream never waits on it, and a failed ack only means a redelivery the
+                # poller dedups by iid
+                fut = asyncio.ensure_future(on_accepted())
+                fut.add_done_callback(lambda f: f.cancelled() or f.exception())
             _sess = resp.json()
             session_id = _sess["session_id"]
             start_id = _sess.get("last_id", "0-0")

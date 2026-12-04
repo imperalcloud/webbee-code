@@ -2051,3 +2051,14 @@ def test_agent_session_reuses_shared_keepalive_client_without_closing(monkeypatc
             assert not real_client.is_closed
 
     asyncio.run(_check_real_httpx())
+
+
+def test_run_calls_on_accepted_once_the_kernel_took_the_turn(monkeypatch):
+    """Inbox schema I v1: an idle-steer pickup acks its queue item when the start POST answered 2xx -- the moment the
+    kernel accepted the turn, not when the turn ends."""
+    calls = []
+
+    async def on_accepted():
+        calls.append("accepted")
+    _run_turn_capture_body(monkeypatch, surface="telegram", steer_iid="iid-7", on_accepted=on_accepted)
+    assert calls == ["accepted"]

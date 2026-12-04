@@ -16,6 +16,7 @@ on the gateway (1h TTL), so silence never loses anything."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from collections import deque
 
 _POLL_INTERVAL = 4.0
@@ -214,6 +215,7 @@ async def poll_idle_steer(cfg, token_provider, *, workspace: str, is_busy,
     # and a redelivered one (its ack was lost) is acked again, never run twice
     reader = f"webbee:{socket.gethostname()}:{os.getpid()}:{slot_id or '0'}"[:80] if ack else ""
     handed: deque = deque(maxlen=500)
+    ack_kw = {"client": client} if client is not None else {}
     now = _monotonic or time.monotonic
     wall_fn = _wall or time.time
     woke = WakeDetector(wall=wall_fn, mono=now)
@@ -295,21 +297,25 @@ async def poll_idle_steer(cfg, token_provider, *, workspace: str, is_busy,
                 continue
             last_active = now()          # an item arrived = activity
             iid = str(item.get("iid") or "")
-            if reader and iid:
-                # acked as it is handed to the turn, not after the turn: a turn runs longer than the gateway's
-                # in-flight deadline (60 s), and an item still in flight would be redelivered mid-turn
-                seen_before = iid in handed
-                handed.append(iid)
-                try:
-                    kw = {"client": client} if client is not None else {}
-                    await ack_pending_steer(cfg, token_provider, polled_sid, iid, reader, **kw)
-                except asyncio.CancelledError:
-                    raise
-                except Exception:
-                    pass                 # unacked: redelivered later, then deduped by iid here
-                if seen_before:
-                    continue             # a redelivered item already run here: acked again, never run twice
-            await _await_turn(submit(text, str(item.get("surface") or "telegram"), iid))
+            surface_ = str(item.get("surface") or "telegram")
+            if not (reader and iid):
+                await _await_turn(submit(text, surface_, iid))
+                continue
+            if iid in handed:
+                # a redelivered item whose turn this poller already started (its ack was lost): ack again, never run
+                # it twice
+                with contextlib.suppress(Exception):
+                    await ack_pending_steer(cfg, token_provider, polled_sid, iid, reader, **ack_kw)
+                continue
+
+            async def _accepted(_iid=iid, _sid=polled_sid):
+                # inbox schema I v1: acked when the kernel ACCEPTED the turn (the start POST's 2xx, about a second),
+                # not after the turn -- a turn outlives the 60 s in-flight deadline. A turn that never got accepted
+                # leaves the item in flight: it is redelivered and runs then.
+                handed.append(_iid)
+                with contextlib.suppress(Exception):
+                    await ack_pending_steer(cfg, token_provider, _sid, _iid, reader, **ack_kw)
+            await _await_turn(submit(text, surface_, iid, on_accepted=_accepted))
         except asyncio.CancelledError:
             raise
         except Exception:
