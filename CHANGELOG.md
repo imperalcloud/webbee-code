@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.41
+
+* One session, one executor: two Webbee windows in the same repository never run one session twice. Every process sends its own instance id (`X-Webbee-Instance`) on `/stream` and `/result`; the gateway keeps one executor per session, and a window that loses it gets a `superseded` notice, stops running tools and does not reconnect by itself. `/takeover` or Ctrl+R takes the session back explicitly.
+* A second window in a repository no longer reopens the tabs another live window holds: each session is guarded by its own lock (`~/.cache/webbee/session-<id>.lock`), and the second window opens its own new tab and says why.
+* Dependency bump: requires `imperal-mcp>=0.9.27`.
+
 ## 0.7.40
 
 * Tandem rooms footer & modal (`/room`, `/tandem`): live room chip in the bottom toolbar (`не в тандеме` / `<Room> · <role>` / `комнаты недоступны`), interactive modal dialog with cached button widgets, clean hover highlights, mouse-tracking restoration on close, and full `-s<slot>` session synchronization with `/v1/agents/rooms`.
