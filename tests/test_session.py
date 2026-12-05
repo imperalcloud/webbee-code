@@ -345,6 +345,106 @@ def test_own_turn_frames_with_cross_surface_origin_render_tagged_and_execute(mon
     assert sink.foreign == []                        # own-path never routes via foreign_turn
 
 
+def test_a_kernel_issued_call_runs_and_answers_but_is_never_her_step(monkeypatch):
+    """tool_request by="kernel" (its evidence / reality probes, the code map's sync; live 2026-12-05): executed and
+    answered like any call, never shown, priced or recorded as her step -- one quiet count instead."""
+    # Live steer topology (final review C1): a Telegram-steered turn keeps the
+    # terminal's OWN task_id (the kernel drain adopts it -- the terminal stays
+    # the sole executor) and stamps `origin` with the source surface. The own
+    # path must behave EXACTLY as today (execute once, dedup, accounting,
+    # consent flow untouched) with the surface tag prefixed onto the text
+    # renders; own frames WITHOUT origin render byte-identical to today.
+    import httpx
+    import imperal_mcp.client as ic
+    import webbee.session as S
+    import webbee.stream as ST
+    import webbee.tools as T
+
+    monkeypatch.setattr(S, "build_coding_context", lambda root, intel=None: {
+        "cwd": root, "git": "", "tree": "", "repo_key": "x", "repo_root": root,
+    })
+
+    class _FakeImperalClient:
+        def __init__(self, cfg, token_provider):
+            pass
+
+        async def whoami(self):
+            return "user-1"
+
+    monkeypatch.setattr(ic, "ImperalClient", _FakeImperalClient)
+
+    executor_calls = []
+
+    class _RecExecutor:
+        def __init__(self, root, indexer=None, shadow=None, client_factory=None):
+            pass
+
+        def run(self, tool, args):
+            executor_calls.append((tool, args))
+            return {"ok": True, "content": "ran"}
+
+    monkeypatch.setattr(T, "LocalToolExecutor", _RecExecutor)
+
+    async def _fake_stream(client, session_id, headers_provider, *, start_id="0-0", **_kw):
+        yield {"type": "tool_request", "task_id": "OURS", "req_id": "k1", "by": "kernel",
+               "tool": "bash", "args": {"command": ": imperal-evidence-probe; cksum a.py"}}
+        yield {"type": "tool_request", "task_id": "OURS", "req_id": "r1", "tool": "read_file", "args": {}}
+        yield {"type": "final", "task_id": "OURS", "text": "done"}
+
+    monkeypatch.setattr(ST, "stream_frames", _fake_stream)
+
+    class _SessResp:
+        status_code = 200
+        def raise_for_status(self): pass
+        def json(self): return {"session_id": "sid1", "last_id": "0-0", "task_id": "OURS"}
+
+    class _ResultResp:
+        status_code = 200
+        def raise_for_status(self): pass
+        def json(self): return {}
+
+    posts = []
+
+    class FakeAsyncClient:
+        def __init__(self, *a, **kw): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): return False
+
+        async def post(self, path, headers=None, **kw):
+            posts.append(path)
+            return _SessResp() if path == "/v1/agent/sessions" else _ResultResp()
+
+    monkeypatch.setattr(httpx, "AsyncClient", FakeAsyncClient)
+
+    class RecSink:
+        def __init__(self):
+            self.starts = []; self.results = []; self.progress_calls = []; self.foreign = []
+        def tool_start(self, tool, args): self.starts.append((tool, dict(args)))
+        def kernel_checked(self, tool): self.kernel = getattr(self, "kernel", []) + [tool]
+        def tool_result(self, tool, ok, summary): self.results.append((tool, ok, summary))
+        def ask_consent(self, *a): return "y"
+        def consent_dismissed(self, note): ...
+        def panel_release(self, *a): ...
+        def progress(self, text): self.progress_calls.append(text)
+        def usage(self, *a): ...
+        def foreign_turn(self, surface, role, text): self.foreign.append((surface, role, text))
+        def todos(self, items, total, done): self.todo_lists = getattr(self, "todo_lists", []) + [(items, total, done)]
+
+    async def token_provider():
+        return "tok"
+
+    sess = S.AgentSession(cfg=_FakeCfg(), token_provider=token_provider, workspace_root=".")
+    sink = RecSink()
+    result = asyncio.run(sess.run("do it", sink))
+
+    assert result == "done"
+    assert executor_calls == [("bash", {"command": ": imperal-evidence-probe; cksum a.py"}), ("read_file", {})]
+    assert posts.count("/v1/agent/sessions/sid1/result") == 2            # the kernel's call is answered too
+    assert sink.starts == [("read_file", {})] and [r[0] for r in sink.results] == ["read_file"]
+    assert list(sess.steps) == [{"step_id": "r1", "label": "read_file", "ok": True}]
+    assert sink.kernel == ["bash"]
+
+
 def test_origin_tag_prefix_only_for_other_surfaces():
     from webbee.frames import _origin_tag
     assert _origin_tag({"origin": "telegram"}) == "[telegram] "

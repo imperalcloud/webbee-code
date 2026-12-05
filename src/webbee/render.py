@@ -621,6 +621,7 @@ class RichSink:
 
     # ---- turn lifecycle -------------------------------------------------
     def begin_turn(self) -> None:
+        self._kernel_checked = 0
         self._tools = 0
         self._started = self._clock()
         self._first_words_at: float | None = None
@@ -663,8 +664,26 @@ class RichSink:
         remove them by iid as the kernel drains."""
         self._parked = True
 
+    def kernel_checked(self, tool: str) -> None:
+        """A call the kernel issued itself (tool_request by="kernel": its before/after evidence, the reality index,
+        the code map's sync) -- the kernel's measurement, never her step: counted, shown as ONE quiet line before her
+        next step or the answer (live 2026-12-05: its probes read as her "Shell Exec" repeats)."""
+        self._kernel_checked = int(getattr(self, "_kernel_checked", 0) or 0) + 1
+
+    def _flush_kernel_checked(self) -> None:
+        n = int(getattr(self, "_kernel_checked", 0) or 0)
+        if not n:
+            return
+        self._kernel_checked = 0
+        try:
+            line = Text(i18n.t("kernel_checked", lang=self._ui_lang()).format(n=n), style=self._style("muted"))
+            self.console.print(Padding(line, (0, 0, 0, BODY_INDENT)))
+        except Exception:
+            pass
+
     @renders_block("speech", "question")
     def end_turn(self, final_text: str) -> None:
+        self._flush_kernel_checked()
         # I-VISIBLE-ASSISTANT-QUESTION: pop the fact session.py stashed on
         # THIS call (set-then-consumed, never lingers past one turn) --
         # getattr default False covers every sink that never sets it (a
@@ -1277,6 +1296,7 @@ class RichSink:
     # ---- TurnSink -------------------------------------------------------
     @renders_block("step")
     def tool_start(self, tool: str, args: dict) -> None:
+        self._flush_kernel_checked()
         self._promote_live_guide()
         self._tools += 1
         arg = call_subject(tool, args)

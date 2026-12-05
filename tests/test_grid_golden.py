@@ -1296,6 +1296,7 @@ def test_final_block_kinds_guard_every_renderer_and_zero_panel():
         "resolve_consent",
         "cancel_consent",
         "step_for_record",
+        "kernel_checked",  # only counts the kernel's own calls; the line is printed by tool_start / end_turn
     }
     public_methods = [
         name

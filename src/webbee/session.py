@@ -882,10 +882,19 @@ class AgentSession:
                         except Exception:
                             pass
                 else:
+                    # a call the kernel issued itself (by="kernel": its evidence, the reality index, the code map's
+                    # sync) is the kernel's measurement: run and answered like any other, never shown or priced as
+                    # her step -- one quiet "the kernel checked N" line (live 2026-12-05)
+                    _by_kernel = req_frame.get("by") == "kernel"
                     # UI rendering is guarded so it can never block the result POST below.
                     if _first_time(req_sid, started):
                         try:
-                            sink.tool_start(req_tag + req_frame.get("tool", ""), req_frame.get("args", {}))
+                            if _by_kernel:
+                                _kc = getattr(sink, "kernel_checked", None)
+                                if _kc is not None:
+                                    _kc(req_tool)
+                            else:
+                                sink.tool_start(req_tag + req_frame.get("tool", ""), req_frame.get("args", {}))
                         except Exception:
                             pass
                     if req_tool in _WRITE_TIER:
@@ -906,7 +915,7 @@ class AgentSession:
                     # H6: written BEFORE the post -- a crash after this line re-sends instead of re-running.
                     await asyncio.to_thread(store.put, req_rid, req_tool, req_out)
                     res = req_out["result"]
-                    if _first_time(req_sid, finished):
+                    if _first_time(req_sid, finished) and not _by_kernel:
                         try:
                             show_tool_result(sink, req_tag + req_frame.get("tool", ""), bool(res.get("ok")),
                                              _summary(res), req_frame.get("args", {}), res)

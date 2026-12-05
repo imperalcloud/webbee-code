@@ -91,6 +91,7 @@ _CATALOG: dict[str, dict[str, str]] = {
         # Block labels: speech & question
         "speaker_webbee": "Webbee",
         "speaker_guide": "Guide",
+        "kernel_checked": "· the kernel checked {n}",
         "speaker_you": "You",
         "streaming_badge": "working",
         "needs_reply": "Waiting for your reply",
@@ -233,6 +234,7 @@ _CATALOG: dict[str, dict[str, str]] = {
         # Block labels: speech & question
         "speaker_webbee": "Webbee",
         "speaker_guide": "Гид",
+        "kernel_checked": "· ядро проверило: {n}",
         "speaker_you": "Ты",
         "streaming_badge": "в работе",
         "needs_reply": "Нужен твой ответ",
