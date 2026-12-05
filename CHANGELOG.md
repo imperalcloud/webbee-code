@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.7.44
+
+* The kernel's own calls fold into one quiet line. A call the kernel issues itself (its before/after evidence, the reality index, the code map's sync; marked `by: "kernel"`) is executed and answered like any call, but is never shown, priced or recorded as her step: one quiet "the kernel checked N" line comes before her next step or the answer. The list of probe markers in pricing is gone; the field is the one source.
+
 ## 0.7.43
 
 * A Guide beat is the Guide's remark, not Webbee's own words: it is shown quietly under "Guide" instead of "✦ Webbee", and the same remark is shown once per turn.
