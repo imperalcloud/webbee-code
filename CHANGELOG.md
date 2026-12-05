@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.43
+
+* A Guide beat is the Guide's remark, not Webbee's own words: it is shown quietly under "Guide" instead of "✦ Webbee", and the same remark is shown once per turn.
+* Dependency bump: requires `imperal-mcp>=0.9.29` -- the pre-call check sees every argument of a call (a sandbox switch or a masked secret is never silently allowed), plain reads come from the SDK's tool contract, the client's settings are served from the admin, and a stopped inbox watch releases its lease at once.
+
 ## 0.7.42
 
 * The agents' inbox, exactly once: an idle Webbee takes a letter from another session with a lease and its own reader id, and acknowledges it as soon as the server accepted the turn. A letter not acknowledged is delivered again; one already accepted is never run twice. An older gateway ignores both and hands letters over as before.
