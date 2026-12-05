@@ -326,21 +326,21 @@ wheels = [
 
 [[package]]
 name = "imperal-mcp"
-version = "0.9.27"
+version = "0.9.28"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "httpx" },
     { name = "imperal-sdk" },
     { name = "mcp" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/63/5e/85d77807d5a423c74ced22eabafb6fd7f64bb79b846d6344ad776e9fe2f4/imperal_mcp-0.9.27.tar.gz", hash = "sha256:3e1873e6c61ef907350a05457307ba36976cd1390741c9acb537ff291801dc25", size = 234118, upload-time = "2026-12-03T14:47:56.56Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/9c/7b/2367e96adf1262827baf4f64f7052213df0c68daefc808105f023a3f401f/imperal_mcp-0.9.28.tar.gz", hash = "sha256:5f9901a18b412df0a1ccf2356121aa23f017f7e45157ef4f0f6d9aad82323669", size = 263677, upload-time = "2026-12-05T10:33:25.272Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/10/bc/085134f80cedfeb6490f3d07e2f8899220d04cd201f5c3ddf5585f1b5a30/imperal_mcp-0.9.27-py3-none-any.whl", hash = "sha256:5e00d30cc2c37f0d60b72728f541620086f9810c5ecd1c61c67474a5e8189628", size = 133769, upload-time = "2026-12-03T14:47:55.346Z" },
+    { url = "https://files.pythonhosted.org/packages/aa/09/2fc253d939754e5b07d7445ecf8b8b63633c2a6f6fcb719525df89056d4e/imperal_mcp-0.9.28-py3-none-any.whl", hash = "sha256:f9dc50dd0ce400c5af98932df4c60681b69327fe7c56d4e684aba20371720b7e", size = 148142, upload-time = "2026-12-05T10:33:24.044Z" },
 ]
 
 [[package]]
 name = "imperal-sdk"
-version = "6.17.1"
+version = "6.18.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "click" },
@@ -348,9 +348,9 @@ dependencies = [
     { name = "pydantic" },
     { name = "pyjwt", extra = ["crypto"] },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/e6/95/b7faf53d270f1d4602d071c2ffa7170b0a079b2f08160b3090fd3939e1a8/imperal_sdk-6.17.1.tar.gz", hash = "sha256:532dc2ba1d968627e040b37628a2e2ed83e870fc4dffd4bc4ae6c83828f17f5b", size = 1048629, upload-time = "2026-12-02T02:04:58.144Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/63/66/cfd3feb4a8395610fbf5a3a95ee666ee8fcc3583c864db6047193ef63867/imperal_sdk-6.18.1.tar.gz", hash = "sha256:70bc3097679b463ab246648e49d56bc7eccf677cfe0a763dd1c85b61b1cd5a7c", size = 1055426, upload-time = "2026-12-05T02:10:06.804Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/c0/55/f62b28d1be7912f2f7f6a2dc9d531f6177c683457fa5233a0deb6beff576/imperal_sdk-6.17.1-py3-none-any.whl", hash = "sha256:0cd8468e071fc9d46708cab4f44ea7c0a52f05c4cb14b6d8690026fc56861651", size = 527403, upload-time = "2026-12-02T02:04:56.406Z" },
+    { url = "https://files.pythonhosted.org/packages/a8/22/cedac990e5477c53beb033802de0d5a38b0cffadba28a883d45888db8317/imperal_sdk-6.18.1-py3-none-any.whl", hash = "sha256:44e305dc31e3ea83dc36b8b2d9dc370a3cdcdccbab473813e166cb2947e7459a", size = 529337, upload-time = "2026-12-05T02:10:04.862Z" },
 ]
 
 [package.optional-dependencies]
@@ -1700,7 +1700,7 @@ wheels = [
 
 [[package]]
 name = "webbee"
-version = "0.7.41"
+version = "0.7.42"
 source = { editable = "." }
 dependencies = [
     { name = "asyncssh", marker = "python_full_version >= '3.10'" },
@@ -1726,7 +1726,7 @@ requires-dist = [
     { name = "asyncssh", marker = "python_full_version >= '3.10'", specifier = ">=2.14" },
     { name = "httpx", marker = "python_full_version >= '3.10'", specifier = ">=0.27" },
     { name = "httpx-sse", marker = "python_full_version >= '3.10'", specifier = ">=0.4" },
-    { name = "imperal-mcp", marker = "python_full_version >= '3.10'", specifier = ">=0.9.27" },
+    { name = "imperal-mcp", marker = "python_full_version >= '3.10'", specifier = ">=0.9.28" },
     { name = "imperal-sdk", extras = ["universal-index"], marker = "python_full_version >= '3.10'", specifier = ">=6.17.1" },
     { name = "pillow", marker = "python_full_version >= '3.10'", specifier = ">=10" },
     { name = "prompt-toolkit", marker = "python_full_version >= '3.10'", specifier = ">=3" },

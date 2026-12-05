@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.42
+
+* The agents' inbox, exactly once: an idle Webbee takes a letter from another session with a lease and its own reader id, and acknowledges it as soon as the server accepted the turn. A letter not acknowledged is delivered again; one already accepted is never run twice. An older gateway ignores both and hands letters over as before.
+* A picked-up letter says where it came from (the person's surface, another session, a room's assignment, or the system) and rides the turn with it; a letter with no surface is never dressed as the person's own words.
+* Dependency bump: requires `imperal-mcp>=0.9.28`.
+
 ## 0.7.41
 
 * One session, one executor: two Webbee windows in the same repository never run one session twice. Every process sends its own instance id (`X-Webbee-Instance`) on `/stream` and `/result`; the gateway keeps one executor per session, and a window that loses it gets a `superseded` notice, stops running tools and does not reconnect by itself. `/takeover` or Ctrl+R takes the session back explicitly.
