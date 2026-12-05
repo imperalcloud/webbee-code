@@ -326,16 +326,16 @@ wheels = [
 
 [[package]]
 name = "imperal-mcp"
-version = "0.9.29"
+version = "0.9.30"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "httpx" },
     { name = "imperal-sdk" },
     { name = "mcp" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/23/59/e686399548835566d822e12d85090232f9bf96f9615f962a0aa88631fbc9/imperal_mcp-0.9.29.tar.gz", hash = "sha256:9f75f280885db3042bb8b9b519e966e3cdf8c05929be4807f00f3df0a5a55bbd", size = 269189, upload-time = "2026-12-05T12:17:02.593Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/94/db/a54143b597b41658bcc2656b45bb2f547dbbc5bd887afd1ff95c9e808d56/imperal_mcp-0.9.30.tar.gz", hash = "sha256:3d147a7169d1f605a8903aa40461db0ad735280ee56fd2e18eae850f932b4fb4", size = 270301, upload-time = "2026-12-05T18:24:40.611Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/8b/d4/7929ee3cdae2be8544d3c262e5483855ce63ffeaabc734e7e2c3e03b7a38/imperal_mcp-0.9.29-py3-none-any.whl", hash = "sha256:ac1146b5d7a94885ad0abd4c92610f9820323de91c718764daee30af4bace739", size = 150911, upload-time = "2026-12-05T12:17:01.281Z" },
+    { url = "https://files.pythonhosted.org/packages/6d/fa/f51c1f76498fd9aad8ee3327d859cb403b5dacb95353b42255f84f0e3dec/imperal_mcp-0.9.30-py3-none-any.whl", hash = "sha256:ccbbc515ce47ca147ca77369cdea36e9d6c5a8b5c49f2fac0fea8e22d72436b0", size = 151366, upload-time = "2026-12-05T18:24:39.568Z" },
 ]
 
 [[package]]
@@ -1700,7 +1700,7 @@ wheels = [
 
 [[package]]
 name = "webbee"
-version = "0.7.44"
+version = "0.7.45"
 source = { editable = "." }
 dependencies = [
     { name = "asyncssh", marker = "python_full_version >= '3.10'" },
@@ -1726,7 +1726,7 @@ requires-dist = [
     { name = "asyncssh", marker = "python_full_version >= '3.10'", specifier = ">=2.14" },
     { name = "httpx", marker = "python_full_version >= '3.10'", specifier = ">=0.27" },
     { name = "httpx-sse", marker = "python_full_version >= '3.10'", specifier = ">=0.4" },
-    { name = "imperal-mcp", marker = "python_full_version >= '3.10'", specifier = ">=0.9.29" },
+    { name = "imperal-mcp", marker = "python_full_version >= '3.10'", specifier = ">=0.9.30" },
     { name = "imperal-sdk", extras = ["universal-index"], marker = "python_full_version >= '3.10'", specifier = ">=6.17.1" },
     { name = "pillow", marker = "python_full_version >= '3.10'", specifier = ">=10" },
     { name = "prompt-toolkit", marker = "python_full_version >= '3.10'", specifier = ">=3" },

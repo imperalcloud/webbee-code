@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.7.45
+
+* Proof labels under the answer. Webbee names the capabilities `proof_labels` and `late_final`: the kernel teaches the labels (`[L1 read]`, `[L2 done]`, `[L3 checked]`, `[L4 live]`, `[unchecked]`) and checks them, and the answer ends with one quiet line, e.g. "proof: L3 checked 2 · L1 read 1", plus at most three labels it found wrong ("+N" for the rest). A headless run prints `proof: <line>` after `end:`. A turn the Guide checks strictly says so once, quietly.
+* A late answer is never lost and never run. An answer that finished after Webbee had gone (window closed, network lost) waits in the session's inbox and is drawn on the next start as "a late answer to the earlier turn", with its proof; it is acknowledged and never started as a new task. Read from the stream instead, it is acknowledged there, so it is never shown twice.
+* The turn no longer sends the `marathon` flag (the Guide picks the turn's shape); the project's own test command rides every turn.
+* Tab worktrees are cleaned up. A second tab in the same repository gets its own worktree, locked by its Webbee; opening a tab removes the worktrees whose Webbee is gone, that hold no change and whose commit a branch keeps (a dirty one is never touched).
+* Dependency bump: requires `imperal-mcp>=0.9.30`.
+
 ## 0.7.44
 
 * The kernel's own calls fold into one quiet line. A call the kernel issues itself (its before/after evidence, the reality index, the code map's sync; marked `by: "kernel"`) is executed and answered like any call, but is never shown, priced or recorded as her step: one quiet "the kernel checked N" line comes before her next step or the answer. The list of probe markers in pricing is gone; the field is the one source.
