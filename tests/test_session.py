@@ -2168,3 +2168,20 @@ def test_run_threads_the_items_origin_and_a_typed_turn_has_none(monkeypatch):
     body = _run_turn_capture_body(monkeypatch, surface="telegram", steer_iid="iid-8", origin="peer:mcp-u-x")
     assert body["origin"] == "peer:mcp-u-x"
     assert "origin" not in _run_turn_capture_body(monkeypatch)
+
+
+def test_a_kernel_step_is_folded_not_her_step_start_and_finish():
+    """k169: a kernel-answered step_started of the kernel's own call carries by=kernel -- counted once, never a step,
+    and its step_finished is a no-op (no result line, no steps entry)."""
+    from webbee.frames import handle_step_finished, handle_step_started
+
+    class _S(RecSink):
+        def kernel_checked(self, tool): self.kernel = getattr(self, "kernel", []) + [tool]
+    sink = _S()
+    started, finished, labels, local_ids, steps = set(), set(), {}, set(), []
+    frame = {"step_id": "k1", "by": "kernel", "tool": "orient", "args": {"query": "x"}}
+    handle_step_started(frame, sink, started, labels, local_ids)
+    handle_step_started(frame, sink, started, labels, local_ids)                 # duplicate: counted once
+    handle_step_finished({"step_id": "k1", "ok": True}, sink, finished, labels, steps, local_ids)
+    assert sink.starts == [] and sink.results == [] and steps == []
+    assert sink.kernel == ["orient"]

@@ -216,6 +216,16 @@ def handle_step_started(frame: dict, sink, started: set, step_labels: dict, loca
         if sid:
             local_ids.add(sid)
         return
+    if frame.get("by") == "kernel":
+        # a call the kernel issued itself (k169: its evidence / reality probes, the autopilot orient, the code map's
+        # sync) is its measurement, never her step: counted into one quiet line, and its finish is a no-op too
+        if sid:
+            local_ids.add(sid)
+        if _first_time(sid, started):
+            _kc = getattr(sink, "kernel_checked", None)
+            if _kc is not None:
+                _kc(str(frame.get("tool") or frame.get("name") or ""))
+        return
     label = _v2_step_label(frame)
     if sid:
         step_labels[sid] = label
