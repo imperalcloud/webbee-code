@@ -297,9 +297,11 @@ async def poll_idle_steer(cfg, token_provider, *, workspace: str, is_busy,
                 continue
             last_active = now()          # an item arrived = activity
             iid = str(item.get("iid") or "")
-            surface_ = str(item.get("surface") or "telegram")
+            # an item with no surface is never dressed as the person's Telegram words (G4: the origin is the channel's)
+            surface_ = str(item.get("surface") or "remote")
+            origin_kw = {"origin": str(item["origin"])} if item.get("origin") else {}
             if not (reader and iid):
-                await _await_turn(submit(text, surface_, iid))
+                await _await_turn(submit(text, surface_, iid, **origin_kw))
                 continue
             if iid in handed:
                 # a redelivered item whose turn this poller already started (its ack was lost): ack again, never run
@@ -315,7 +317,7 @@ async def poll_idle_steer(cfg, token_provider, *, workspace: str, is_busy,
                 handed.append(_iid)
                 with contextlib.suppress(Exception):
                     await ack_pending_steer(cfg, token_provider, _sid, _iid, reader, **ack_kw)
-            await _await_turn(submit(text, surface_, iid, on_accepted=_accepted))
+            await _await_turn(submit(text, surface_, iid, on_accepted=_accepted, **origin_kw))
         except asyncio.CancelledError:
             raise
         except Exception:

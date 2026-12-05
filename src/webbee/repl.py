@@ -1738,7 +1738,7 @@ async def run_repl(cfg, mode: str = "default", *, once: bool = False, sink=None,
         return "continue"
 
     async def _run_turn_on(slot: SessionSlot, line: str, surface: str = "", steer_iid: str = "",
-                           on_accepted=None) -> None:
+                           on_accepted=None, origin: str = "") -> None:
         """ONE agent turn against an EXPLICIT slot (Task 7 split -- was:
         always `slots.active()` internally, which broke a steer submit that
         deliberately targets a DIFFERENT slot than whatever's on screen --
@@ -1771,6 +1771,8 @@ async def run_repl(cfg, mode: str = "default", *, once: bool = False, sink=None,
             kw["steer_iid"] = steer_iid
         if on_accepted is not None:
             kw["on_accepted"] = on_accepted     # inbox schema I v1: the poller acks once the kernel took the turn
+        if origin:
+            kw["origin"] = origin               # G4: who put the item (the gateway checks it against its record)
         try:
             text = await slot.agent.run(line, _sink, marathon=not once,
                                    goal=(line if not once else ""), **kw)
@@ -1993,7 +1995,7 @@ async def run_repl(cfg, mode: str = "default", *, once: bool = False, sink=None,
         await _run_turn_on(slot, line, surface=surface, steer_iid=steer_iid)
 
     async def _steer_submit_on(slot: SessionSlot, text: str, surface: str,
-                               steer_iid: str = "", on_accepted=None) -> None:
+                               steer_iid: str = "", on_accepted=None, origin: str = "") -> None:
         """webbee.steer hands a drained remote instruction here: render it as
         the remote user's own line, then run it as a normal turn (carrying the
         item's dedup iid so the kernel can drop an at-least-once twin). W4b
@@ -2003,7 +2005,7 @@ async def run_repl(cfg, mode: str = "default", *, once: bool = False, sink=None,
         (was: `_steer_target(slots)`'s active-or-first-session guess, needed
         only because one process-wide poller had to pick SOME slot)."""
         _show_remote_line(slot.sink, surface, text, steer_iid)
-        await _run_turn_on(slot, text, surface=surface, steer_iid=steer_iid, on_accepted=on_accepted)
+        await _run_turn_on(slot, text, surface=surface, steer_iid=steer_iid, on_accepted=on_accepted, origin=origin)
 
     async def _attach_turn_on(slot: SessionSlot, attach_info: dict) -> None:
         """poll_idle_steer's `attach_turn` seam (attach-on-poll, URGENT
@@ -2339,8 +2341,8 @@ async def run_repl(cfg, mode: str = "default", *, once: bool = False, sink=None,
             cfg, token_provider, workspace=slot.workspace, marathon=not once,
             is_busy=lambda: _gate_busy(slot.sink, slot.turn),
             live_session_id=lambda: getattr(slot.agent, "session_id", "") or "",
-            submit=lambda text, surface, steer_iid="", on_accepted=None: _steer_submit_on(
-                slot, text, surface, steer_iid, on_accepted),
+            submit=lambda text, surface, steer_iid="", on_accepted=None, origin="": _steer_submit_on(
+                slot, text, surface, steer_iid, on_accepted, origin),
             on_mode=lambda mode, surface: _on_mode(slot, mode, surface),
             mode_getter=lambda: slot.mode,
             label_getter=lambda: slot.label,

@@ -583,7 +583,7 @@ class AgentSession:
         return self._imperal_id
 
     async def run(self, task: str, sink, *, marathon: bool = False, goal: str = "",
-                  surface: str = "", steer_iid: str = "", on_accepted=None) -> str:
+                  surface: str = "", steer_iid: str = "", on_accepted=None, origin: str = "") -> str:
         import httpx
         from uuid import uuid4
 
@@ -640,6 +640,11 @@ class AgentSession:
         # body exactly like a pickup's own id. No longer additive-only for
         # this key (surface/marathon/goal above still are).
         body["steer_iid"] = steer_iid
+        if origin:
+            # G4: who put a picked-up item (person:<surface> | peer:<session> | assignment:<session> | kernel), as the
+            # queue item said; the gateway checks it against its own record and never takes it from the client.
+            # Additive-only: a typed turn's body has no origin key.
+            body["origin"] = origin
         if self.slot_id:
             # W4b T5: slot-suffixed session ids -- the gateway mints
             # {prefix}-{imperal_id}-r{repo_key}-s{slot} when a slot rides the

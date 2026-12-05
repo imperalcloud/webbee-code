@@ -992,3 +992,26 @@ def test_poll_without_ack_sends_no_reader_and_acks_nothing(monkeypatch):
                               live_session_id=lambda: "marathon-u-r1", interval=0.01),
            until=lambda: submitted)
     assert submitted[0] == "q.9" and "reader" not in seen_kw[0]
+
+
+def test_an_item_carries_its_channel_origin_and_no_surface_never_reads_as_telegram(monkeypatch):
+    """G4: the origin is the channel's (person / peer / assignment / kernel), carried into the turn POST; an item with
+    no surface is "remote", never dressed as the person's Telegram words."""
+    import webbee.thread as TH
+    queue = [{"items": [{"text": "check this", "iid": "q.11", "origin": "peer:mcp-u-abc"}]}]
+    submitted = []
+
+    async def fake_fetch(cfg, tp, session_id, **kw):
+        return queue.pop(0) if queue else {"items": []}
+
+    async def fake_ack(*a, **kw):
+        return True
+    monkeypatch.setattr(TH, "fetch_pending_steer", fake_fetch)
+    monkeypatch.setattr(TH, "ack_pending_steer", fake_ack)
+
+    async def submit(text, surface, steer_iid="", on_accepted=None, origin=""):
+        submitted.append((surface, steer_iid, origin))
+    _drive(SP.poll_idle_steer(_Cfg(), _tp, workspace=".", is_busy=lambda: False, submit=submit,
+                              live_session_id=lambda: "marathon-u-r1", interval=0.01, ack=True),
+           until=lambda: submitted)
+    assert submitted[0] == ("remote", "q.11", "peer:mcp-u-abc")

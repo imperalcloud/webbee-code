@@ -2062,3 +2062,9 @@ def test_run_calls_on_accepted_once_the_kernel_took_the_turn(monkeypatch):
         calls.append("accepted")
     _run_turn_capture_body(monkeypatch, surface="telegram", steer_iid="iid-7", on_accepted=on_accepted)
     assert calls == ["accepted"]
+
+
+def test_run_threads_the_items_origin_and_a_typed_turn_has_none(monkeypatch):
+    body = _run_turn_capture_body(monkeypatch, surface="telegram", steer_iid="iid-8", origin="peer:mcp-u-x")
+    assert body["origin"] == "peer:mcp-u-x"
+    assert "origin" not in _run_turn_capture_body(monkeypatch)
