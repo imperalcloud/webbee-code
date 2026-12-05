@@ -652,3 +652,17 @@ def test_a_beat_is_the_guide_s_remark_not_webbee_s_words_and_shows_once_per_turn
     assert line and "Webbee" not in line[0] and "✦" not in line[0]
     sink.guide_say("Гляну сейчас.", phase="opening")
     assert "✦ Webbee" in buf.getvalue()                                  # her own lead-in stays her voice
+
+
+def test_the_guide_has_its_own_star_and_colour_never_a_log_s_gray():
+    """Owner 2026-12-05 (after k174-guide): "Гид ... рендерится серым вообще и его путаешь с логом" -- a beat carries
+    the Guide's own star and violet, its words in plain text; Webbee keeps her gold star."""
+    sink, buf = _make_sink(width=90, color_mode="truecolor", lang="ru")
+    sink.begin_turn()
+    sink.guide_say("Нашла расхождение, проверяю вызывающий код.", phase="beat")
+    raw = buf.getvalue()
+    head = [ln for ln in raw.splitlines() if "Гид" in ln][0]
+    assert "✧" in head and "✦" not in head
+    assert "38;2;124;58;237" in head                     # #7c3aed, the Guide's violet
+    body = [ln for ln in raw.splitlines() if "расхождение" in ln][0]
+    assert "38;2;113;113;122" not in body               # #71717a, the muted gray of logs, is not on its words

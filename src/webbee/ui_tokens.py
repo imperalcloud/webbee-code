@@ -40,6 +40,7 @@ BODY_INDENT: int = 4
 GLYPHS: dict[str, str] = {
     "user": "❯",       # U+276F
     "brand": "✦",      # U+2726
+    "guide": "✧",      # U+2727 -- the Guide: Webbee's sibling star, never her gold
     "thought": "›",    # U+203A
     "collapsed": "▸",  # U+25B8
     "expanded": "▾",   # U+25BE
@@ -62,6 +63,7 @@ PALETTE_HEX: dict[str, str] = {
     "muted": "#71717a",
     "border_subtle": "#71717a",
     "brand": "#bf8000",          # Webbee signature gold (distinct from orange warning)
+    "guide": "#7c3aed",          # the Guide's own violet: not Webbee's gold, not a log's gray (owner 2026-12-05)
     "warning": "#ea580c",
     "warning_border": "#ea580c",
     "danger": "#dc2626",
@@ -86,6 +88,7 @@ _STYLES_TRUECOLOR: dict[str, str] = {
     "muted": "#71717a",
     "border_subtle": "#71717a",
     "brand": "bold #bf8000",
+    "guide": "bold #7c3aed",
     "warning": "bold #ea580c",
     "warning_border": "#ea580c",
     "danger": "bold #dc2626",
@@ -111,6 +114,7 @@ _STYLES_ANSI16: dict[str, str] = {
     "muted": "dim",
     "border_subtle": "dim",
     "brand": "bold yellow",
+    "guide": "bold magenta",
     "warning": "bold bright_red",
     "warning_border": "bright_red",
     "danger": "bold red",

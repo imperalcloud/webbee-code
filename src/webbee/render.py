@@ -1327,9 +1327,11 @@ class RichSink:
         head = Text()
         if phase == "beat":
             # a beat is the Guide's course remark, not Webbee's own words (owner 2026-12-05: "✦ Webbee: Снова
-            # отвлеклась…" read as her voice): under the Guide's name, quiet
-            head.append(i18n.t("speaker_guide", lang=lang), style=muted_s)
-            text_s = muted_s
+            # отвлеклась…" read as her voice): under the Guide's own name, star and colour, its words plain text --
+            # never a log's gray (owner 2026-12-05, later: "рендерится серым ... путаешь с логом")
+            guide_s = self._style("guide")
+            head.append(f"{GLYPHS['guide']} ", style=guide_s)
+            head.append(i18n.t("speaker_guide", lang=lang), style=guide_s)
         else:
             head.append(f"{GLYPHS['brand']} ", style=brand_s)
             head.append(i18n.t("speaker_webbee", lang=lang), style=brand_s)
