@@ -32,10 +32,13 @@ def create_worktree(repo_root: str, slot_id: str) -> "str | None":
     worktree's path on success, None on ANY failure (missing git, repo_root
     not a git repo, a path collision, timeout). Never raises."""
     path = worktree_path(repo_root, slot_id)
+    sweep_dead_worktrees(repo_root)
     try:
         os.makedirs(WORKTREE_ROOT, exist_ok=True)
+        # locked with this process's pid: a sweep from any later tab keeps it while this Webbee lives
         proc = subprocess.run(
-            ["git", "-C", repo_root, "worktree", "add", path, "HEAD"],
+            ["git", "-C", repo_root, "worktree", "add", "--lock", "--reason", f"{_LOCK_PREFIX}{os.getpid()}",
+             path, "HEAD"],
             capture_output=True, text=True, timeout=_ADD_TIMEOUT_S,
         )
         if proc.returncode != 0:
@@ -47,8 +50,7 @@ def create_worktree(repo_root: str, slot_id: str) -> "str | None":
 
 def is_clean(path: str) -> bool:
     """True iff `git status --porcelain` at `path` reports no changes at
-    all. Used by slot-close (v1: informational only — a worktree is NEVER
-    auto-removed, clean or not; see the module docstring's safety note)."""
+    all. A dirty worktree is never removed (sweep_dead_worktrees)."""
     try:
         proc = subprocess.run(
             ["git", "-C", path, "status", "--porcelain"],
@@ -57,6 +59,84 @@ def is_clean(path: str) -> bool:
         return proc.returncode == 0 and not proc.stdout.strip()
     except (OSError, subprocess.SubprocessError):
         return False
+
+
+_LOCK_PREFIX = "webbee pid "
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except (PermissionError, OSError):
+        return True                          # it exists, owned by someone else: never ours to judge
+    return True
+
+
+def _held_by_live_webbee(lock_reason: "str | None") -> bool:
+    """A worktree locked by a Webbee whose process still runs is in use. A lock that is not ours (a person's own
+    `git worktree lock`) is kept too: only a dead Webbee's lock, or no lock, lets a sweep look further."""
+    if lock_reason is None:
+        return False
+    if not lock_reason.startswith(_LOCK_PREFIX):
+        return True
+    try:
+        return _pid_alive(int(lock_reason[len(_LOCK_PREFIX):].strip()))
+    except ValueError:
+        return True
+
+
+def _head_is_kept(repo_root: str, head: str) -> bool:
+    """True when some branch, remote branch or tag contains ``head``: removing the checkout loses no commit."""
+    try:
+        proc = subprocess.run(["git", "-C", repo_root, "for-each-ref", "--count=1", "--contains", head,
+                               "refs/heads", "refs/remotes", "refs/tags"],
+                              capture_output=True, text=True, timeout=_STATUS_TIMEOUT_S)
+        return proc.returncode == 0 and bool(proc.stdout.strip())
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def sweep_dead_worktrees(repo_root: str) -> list:
+    """Remove this repo's tab worktrees under the cache root that nobody can need any more: not held by a live
+    Webbee, no uncommitted change, and their commit kept by a branch or tag. Anything else stays (a dirty one is
+    never touched). Live 2026-12-05: 61 tab worktrees, 359 MB, piled up because none was ever removed. Returns the
+    paths removed; never raises."""
+    removed = []
+    try:
+        proc = subprocess.run(["git", "-C", repo_root, "worktree", "list", "--porcelain"],
+                              capture_output=True, text=True, timeout=_STATUS_TIMEOUT_S)
+        if proc.returncode != 0:
+            return removed
+    except (OSError, subprocess.SubprocessError):
+        return removed
+    root = os.path.realpath(WORKTREE_ROOT) + os.sep
+    entries, cur = [], {}
+    for line in proc.stdout.splitlines() + [""]:
+        if not line.strip():
+            if cur:
+                entries.append(cur)
+            cur = {}
+            continue
+        key, _, val = line.partition(" ")
+        cur[key] = val if key != "locked" else (val or "")
+    for e in entries:
+        path = e.get("worktree") or ""
+        if not path or not os.path.realpath(path).startswith(root):
+            continue                                   # only the worktrees Webbee itself made
+        if _held_by_live_webbee(e.get("locked")):
+            continue
+        if not is_clean(path) or not _head_is_kept(repo_root, e.get("HEAD") or ""):
+            continue
+        try:
+            done = subprocess.run(["git", "-C", repo_root, "worktree", "remove", "--force", "--force", path],
+                                  capture_output=True, text=True, timeout=_ADD_TIMEOUT_S)
+            if done.returncode == 0:
+                removed.append(path)
+        except (OSError, subprocess.SubprocessError):
+            continue
+    return removed
 
 
 def list_worktrees() -> list:
