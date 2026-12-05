@@ -97,6 +97,10 @@ async def run_headless(cfg, mode: str, goal: str, *, marathon: bool, sink=None, 
     kind = str(getattr(agent, "last_end", "") or "")
     if kind:
         print(f"end: {kind}", flush=True)
+    from webbee import proofs as _proofs
+    proof_line = _proofs.headless_line(getattr(agent, "last_proof", None))
+    if proof_line:
+        print(proof_line, flush=True)          # K2: the proof the answer was checked under, after "end:"
     return text
 
 
@@ -2007,6 +2011,13 @@ async def run_repl(cfg, mode: str = "default", *, once: bool = False, sink=None,
         _show_remote_line(slot.sink, surface, text, steer_iid)
         await _run_turn_on(slot, text, surface=surface, steer_iid=steer_iid, on_accepted=on_accepted, origin=origin)
 
+    def _late_answer_on(slot: SessionSlot, item: dict) -> None:
+        """K2 (late_final): the kernel's late answer of an earlier turn, taken from the idle inbox. Drawn as that
+        turn's correction in this slot's feed -- never run as a task (steer.py acks it)."""
+        hook = getattr(slot.sink, "late_answer", None)
+        if callable(hook):
+            hook(item)
+
     async def _attach_turn_on(slot: SessionSlot, attach_info: dict) -> None:
         """poll_idle_steer's `attach_turn` seam (attach-on-poll, URGENT
         live-user-pain fix): a kernel-side marathon turn woken by a panel/
@@ -2348,6 +2359,7 @@ async def run_repl(cfg, mode: str = "default", *, once: bool = False, sink=None,
             label_getter=lambda: slot.label,
             attach_turn=lambda attach_info: _attach_turn_on(slot, attach_info),
             is_superseded=lambda: bool(getattr(slot.agent, "superseded", False)),
+            on_late_answer=lambda item: _late_answer_on(slot, item),
             client=shared_client, slot_id=slot.slot_id, initial_delay=offset, ack=True))
         slot.bg_tasks.append(task)
         _spawn_slot_jobwatch(slot)

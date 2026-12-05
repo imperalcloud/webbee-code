@@ -6,6 +6,7 @@ import time
 from collections import OrderedDict, deque
 
 from webbee.coding_context import build_coding_context, detect_verify_cmd
+from webbee import proofs as _proofs
 from webbee.http import make_client
 from webbee.consent import _retire, race_consent
 from webbee.frames import (
@@ -606,7 +607,9 @@ class AgentSession:
         coding_context = {
             **coding_context,
             "client_version": __version__,
-            "client_capabilities": ["answer_delta", "kernel_notes_field", "guide_inline"],
+            # proof_labels: final.proof + the proof_mode frame; late_final: a late answer may come back through the
+            # idle inbox as kind "answered" (kernel contract K2, frame pipeline spec v1 step 4)
+            "client_capabilities": ["answer_delta", "kernel_notes_field", "guide_inline", *_proofs.CAPABILITIES],
         }
         if self.model_tier:
             coding_context = {**coding_context, "model_tier": self.model_tier}
@@ -616,12 +619,12 @@ class AgentSession:
         # the mode this turn runs under: in autopilot the kernel asks no consent at all (no card, no park); a switch
         # mid-turn reaches the running session through post_mode
         coding_context = {**coding_context, "mode": str(self.mode or "default")}
-        if marathon:
-            # verify_cmd is CLIENT-detected here and carried in coding_context —
-            # the trusted proof-of-done the kernel runs (never brain-authored).
-            root = coding_context.get("repo_root") or coding_context.get("cwd") or self.workspace_root
-            verify_cmd = await asyncio.to_thread(detect_verify_cmd, root)
-            coding_context = {**coding_context, "verify_cmd": verify_cmd}
+        # verify_cmd is CLIENT-detected here and carried in coding_context on EVERY turn (spec C5: the kernel picks
+        # the turn's shape, so it may need the trusted proof-of-done on a turn the client thought single) -- the
+        # command the kernel runs, never brain-authored.
+        root = coding_context.get("repo_root") or coding_context.get("cwd") or self.workspace_root
+        verify_cmd = await asyncio.to_thread(detect_verify_cmd, root)
+        coding_context = {**coding_context, "verify_cmd": verify_cmd}
         imperal_id = await self._resolve_imperal_id()
         executor = LocalToolExecutor(self.workspace_root, indexer=self._intel,
                                      shadow=self._shadow,
@@ -651,8 +654,9 @@ class AgentSession:
             # body. Additive-only: "" (tab-1 / fallback's only slot) keeps
             # today's body byte-identical, no "slot" key at all.
             body["slot"] = self.slot_id
-        if marathon:
-            body["marathon"] = True
+        if marathon and goal:
+            # no "marathon" flag (spec step 4): the gateway frames every turn the same and the Guide picks its shape;
+            # the goal still names what a long run is for
             body["goal"] = goal
 
         headers = await self._headers()
@@ -831,6 +835,9 @@ class AgentSession:
         _held_final = ""                    # the newest answer of a marathon turn, shown if a stop follows it
         _held_answered_by = ""
         _held_model_tier = ""
+        _held_proof = None                  # final.proof of the newest milestone of a marathon turn
+        _held_proof_mode = ""
+        self.last_proof = None              # final.proof of this turn (headless prints its line)
         self.last_end = ""                  # how this turn ended, once the kernel says it
         _got_final = False                  # True once a terminal final/marathon_complete arrived
         _answer_turn_seq = None             # latest turn_seq seen on answer_delta frames
@@ -1129,6 +1136,15 @@ class AgentSession:
                 elif ftype == "thinking_delta":  # the thought as it is being written -> the live line
                     show_thinking_live(sink, _tag, frame)
 
+                elif ftype == "proof_mode":  # K2: the Guide set or raised the proof mode of this turn
+                    _pm = _proofs.parse_mode(frame.get("mode"))
+                    if _pm:
+                        _pm_hook = getattr(sink, "proof_mode_changed", None)
+                        if callable(_pm_hook):
+                            _pm_hook(_pm, str(frame.get("reason") or "").strip())
+                        else:
+                            setattr(sink, "_proof_mode", _pm)
+
                 elif ftype == "guide":  # inline Guide speech (opening / beat / ack_steer)
                     _ftid = frame.get("task_id", "")
                     if _ftid and self._task_id and _ftid != self._task_id:
@@ -1269,6 +1285,9 @@ class AgentSession:
                     setattr(sink, "_awaits_reply", bool(frame.get("awaits_reply")) or self.last_end == "question")
                     setattr(sink, "_answered_by", str(frame.get("answered_by") or _held_answered_by or "").strip())
                     setattr(sink, "_final_model_tier", str(frame.get("model_tier") or _held_model_tier or "").strip())
+                    self.last_proof = _proofs.parse_proof(frame.get("proof")) or _held_proof
+                    setattr(sink, "_final_proof", self.last_proof)
+                    setattr(sink, "_final_proof_mode", _proofs.parse_mode(frame.get("proof_mode")) or _held_proof_mode)
                     _raw_kn = frame.get("kernel_notes")
                     setattr(
                         sink,
@@ -1345,6 +1364,9 @@ class AgentSession:
                         self.last_end = str(frame.get("end") or "brake")       # a pause is the kernel's stop
                         setattr(sink, "_answered_by", str(frame.get("answered_by") or _held_answered_by or "").strip())
                         setattr(sink, "_final_model_tier", str(frame.get("model_tier") or _held_model_tier or "").strip())
+                        self.last_proof = _proofs.parse_proof(frame.get("proof")) or _held_proof
+                        setattr(sink, "_final_proof", self.last_proof)
+                        setattr(sink, "_final_proof_mode", _proofs.parse_mode(frame.get("proof_mode")) or _held_proof_mode)
                         # the answer delivered before the stop is the turn's text: the person reads it under the
                         # stop line ("" only when the kernel sent none)
                         return _held_final
@@ -1364,6 +1386,9 @@ class AgentSession:
                         if frame.get("text") or "model_tier" in frame:
                             _held_model_tier = str(frame.get("model_tier") or "").strip()
                         _held_final = (_tag + str(frame.get("text") or "")) if frame.get("text") else _held_final
+                        if frame.get("proof") is not None or frame.get("proof_mode"):
+                            _held_proof = _proofs.parse_proof(frame.get("proof")) or _held_proof
+                            _held_proof_mode = _proofs.parse_mode(frame.get("proof_mode")) or _held_proof_mode
                         continue
                     # I-VISIBLE-ASSISTANT-QUESTION: stash the kernel's own
                     # awaits_reply fact on the sink itself (run()'s return
@@ -1374,6 +1399,9 @@ class AgentSession:
                     setattr(sink, "_awaits_reply", bool(frame.get("awaits_reply")))
                     setattr(sink, "_answered_by", str(frame.get("answered_by") or "").strip())
                     setattr(sink, "_final_model_tier", str(frame.get("model_tier") or "").strip())
+                    self.last_proof = _proofs.parse_proof(frame.get("proof"))
+                    setattr(sink, "_final_proof", self.last_proof)
+                    setattr(sink, "_final_proof_mode", _proofs.parse_mode(frame.get("proof_mode")))
                     _raw_kn = frame.get("kernel_notes")
                     setattr(
                         sink,

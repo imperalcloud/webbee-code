@@ -1015,3 +1015,49 @@ def test_an_item_carries_its_channel_origin_and_no_surface_never_reads_as_telegr
                               live_session_id=lambda: "marathon-u-r1", interval=0.01, ack=True),
            until=lambda: submitted)
     assert submitted[0] == ("remote", "q.11", "peer:mcp-u-abc")
+
+
+def test_a_late_answer_is_shown_and_acked_and_never_run_as_a_task(monkeypatch):
+    """K2 (late_final): an item of kind "answered" is the late answer of an earlier turn -- shown as its correction,
+    acked, never submitted; the poller asks for it with caps=late_final only when it can show it."""
+    import webbee.thread as TH
+    queue = [{"items": [{"kind": "answered", "text": "late words", "iid": "a.1", "turn_id": "t1"}]},
+             {"items": [{"text": "next task", "surface": "panel", "iid": "q.9"}]}]
+    seen_kw, acked, submitted, shown = [], [], [], []
+
+    async def fake_fetch(cfg, tp, session_id, **kw):
+        seen_kw.append(kw)
+        return queue.pop(0) if queue else {"items": []}
+
+    async def fake_ack(cfg, tp, session_id, iid, reader, **kw):
+        acked.append(iid)
+        return True
+    monkeypatch.setattr(TH, "fetch_pending_steer", fake_fetch)
+    monkeypatch.setattr(TH, "ack_pending_steer", fake_ack)
+
+    async def submit(text, surface, steer_iid="", on_accepted=None):
+        submitted.append(text)
+        await on_accepted()
+
+    _drive(SP.poll_idle_steer(_Cfg(), _tp, workspace=".", is_busy=lambda: False, submit=submit,
+                              live_session_id=lambda: "marathon-u-r1", interval=0.01, ack=True,
+                              on_late_answer=lambda item: shown.append(item["text"])),
+           until=lambda: len(submitted) >= 1)
+    assert shown == ["late words"] and submitted == ["next task"] and acked == ["a.1", "q.9"]
+    assert seen_kw[0]["caps"] == "late_final"
+
+
+def test_a_poller_that_cannot_show_late_answers_does_not_ask_for_them(monkeypatch):
+    import webbee.thread as TH
+    seen_kw = []
+
+    async def fake_fetch(cfg, tp, session_id, **kw):
+        seen_kw.append(kw)
+        return {"items": []}
+    monkeypatch.setattr(TH, "fetch_pending_steer", fake_fetch)
+
+    async def submit(*a, **kw): ...
+    _drive(SP.poll_idle_steer(_Cfg(), _tp, workspace=".", is_busy=lambda: False, submit=submit,
+                              live_session_id=lambda: "marathon-u-r1", interval=0.01, ack=True),
+           until=lambda: len(seen_kw) >= 1)
+    assert "caps" not in seen_kw[0]

@@ -697,6 +697,10 @@ class RichSink:
             else []
         )
         self._kernel_notes = []
+        # K2: the proof the answer was checked under (set by session.py on this turn's final, consumed here)
+        _final_proof = getattr(self, "_final_proof", None)
+        _final_proof_mode = str(getattr(self, "_final_proof_mode", "") or getattr(self, "_proof_mode", "") or "")
+        self._final_proof, self._final_proof_mode, self._proof_mode = None, "", ""
         _answered_by = str(getattr(self, "_answered_by", "") or "").strip().lower()
         self._answered_by = ""
         _final_tier = str(getattr(self, "_final_model_tier", "") or "").strip().lower()
@@ -808,10 +812,54 @@ class RichSink:
                 badge=badge,
             )
         )
+        self.proof_lines(_final_proof, mode=_final_proof_mode)
         if _kernel_notes:
             self.kernel_notes(_kernel_notes)
         self.console.print()   # breathing room before the next prompt
         self._nudge()
+
+    @renders_block("kernel")
+    def proof_lines(self, proof, *, mode: str = "") -> None:
+        """K2: the closing proof line under an answer and the labels the kernel found wrong -- quiet, never a block."""
+        from webbee import proofs
+        for ln in proofs.proof_lines(proof, mode=mode):
+            try:
+                self.console.print(Padding(Text(_clean(ln), style=self._style("muted")), (0, 0, 0, BODY_INDENT)))
+            except Exception:
+                pass
+
+    @renders_block("speech")
+    def late_answer(self, item: dict) -> None:
+        """K2 (late_final): an answer that came after its turn had ended -- shown as that turn's correction, with its
+        proof, quietly; it starts nothing."""
+        from webbee import proofs
+        text = _clean(str((item or {}).get("text") or "")).strip()
+        proof = proofs.parse_proof((item or {}).get("proof"))
+        if not text and not proof:
+            return
+        try:
+            head = Text(i18n.t("late_answer", lang=self._ui_lang()), style=self._style("muted"))
+            self.console.print(Padding(head, (0, 0, 0, BODY_INDENT)))
+            if text:
+                self.console.print(Padding(Text(text), (0, 0, 0, BODY_INDENT)))
+        except Exception:
+            pass
+        self.proof_lines(proof, mode=str((item or {}).get("proof_mode") or ""))
+        self._nudge()
+
+    @renders_block("kernel")
+    def proof_mode_changed(self, mode: str, reason: str = "") -> None:
+        """K2: the Guide set or raised this turn's proof mode. Stored for the footer line; said once, quietly, only
+        when it is stricter than the plain one (fast and normal are the everyday shapes, not news)."""
+        prev = str(getattr(self, "_proof_mode", "") or "")
+        self._proof_mode = mode
+        if mode != "strict" or prev == "strict":
+            return
+        try:
+            line = i18n.t("proof_mode_strict", lang=self._ui_lang()) + (f" -- {_clean(reason)}" if reason else "")
+            self.console.print(Padding(Text(line, style=self._style("muted")), (0, 0, 0, BODY_INDENT)))
+        except Exception:
+            pass
 
     @renders_block("kernel")
     def kernel_notes(self, notes: list[str], *, meta: str = "") -> None:

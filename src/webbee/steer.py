@@ -19,6 +19,8 @@ import asyncio
 import contextlib
 from collections import deque
 
+from webbee import proofs as _proofs
+
 _POLL_INTERVAL = 4.0
 
 
@@ -109,6 +111,7 @@ async def poll_idle_steer(cfg, token_provider, *, workspace: str, is_busy,
                           attach_turn=None,
                           is_superseded=None,
                           ack: bool = False,
+                          on_late_answer=None,
                           _monotonic=None,
                           _wall=None) -> None:
     """Run forever (until cancelled): every ~`interval`s of idle time, drain
@@ -260,6 +263,8 @@ async def poll_idle_steer(cfg, token_provider, *, workspace: str, is_busy,
                     fetch_kw["label"] = label
                 if reader:
                     fetch_kw["reader"] = reader
+                    if on_late_answer is not None:
+                        fetch_kw["caps"] = _proofs.LATE_FINAL_CAP
                 payload = await fetch_pending_steer(cfg, token_provider, sid, **fetch_kw) or {}
                 polled_sid = sid
                 if payload.get("items"):
@@ -289,6 +294,17 @@ async def poll_idle_steer(cfg, token_provider, *, workspace: str, is_busy,
             if not backlog:
                 continue
             item = backlog.popleft()
+            if _proofs.is_late_answer(item):
+                # K2: a late answer of an earlier turn -- shown as its correction, acked, NEVER run as a new task
+                # (an older poller never gets one: the gateway serves it only to a reader with caps=late_final)
+                if on_late_answer is not None:
+                    with contextlib.suppress(Exception):
+                        on_late_answer(item)
+                _late_iid = str(item.get("iid") or "")
+                if reader and _late_iid:
+                    with contextlib.suppress(Exception):
+                        await ack_pending_steer(cfg, token_provider, polled_sid, _late_iid, reader, **ack_kw)
+                continue
             text = str(item.get("text") or "").strip()
             if not text:
                 continue  # malformed/blank item -- drop, never submit a no-op turn

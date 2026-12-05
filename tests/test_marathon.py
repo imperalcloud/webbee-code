@@ -177,10 +177,12 @@ def _run_marathon_capture_post(monkeypatch, tmp_path, goal="build X", frames=Non
     return posted, result, sink
 
 
-def test_marathon_run_sets_marathon_and_goal_and_verify_cmd(monkeypatch, tmp_path):
+def test_marathon_run_sets_goal_and_verify_cmd_but_no_marathon_flag(monkeypatch, tmp_path):
+    # spec v1 step 4: the gateway frames every turn the same and the Guide picks the shape -- no "marathon" flag
     posted, result, sink = _run_marathon_capture_post(monkeypatch, tmp_path, goal="build X")
-    assert posted["marathon"] is True
+    assert "marathon" not in posted
     assert posted["goal"] == "build X"
+    assert {"proof_labels", "late_final"} <= set(posted["coding_context"]["client_capabilities"])
     # verify_cmd is CLIENT-detected and rides inside coding_context.
     assert posted["coding_context"]["verify_cmd"] == "pytest -q"
     assert result == "done"
@@ -288,7 +290,7 @@ def test_non_marathon_final_is_terminal(monkeypatch, tmp_path):
 
 
 def test_normal_run_omits_marathon_fields(monkeypatch, tmp_path):
-    # Coding path unchanged: no marathon/goal keys, no verify_cmd injected.
+    # a single turn: no marathon/goal keys; verify_cmd rides EVERY turn (spec C5: the kernel picks the shape)
     import httpx
     import imperal_mcp.client as ic
     import webbee.session as S
@@ -354,7 +356,7 @@ def test_normal_run_omits_marathon_fields(monkeypatch, tmp_path):
     asyncio.run(sess.run("just code", Sink()))
     assert "marathon" not in posted
     assert "goal" not in posted
-    assert "verify_cmd" not in posted["coding_context"]
+    assert "verify_cmd" in posted["coding_context"]
 
 
 # --- marathon_note renderer --------------------------------------------------
