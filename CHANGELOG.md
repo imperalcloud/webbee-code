@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.7.46
+
+* The Guide is easy to tell apart. Its remark during the work now goes under its own star and colour (✧ Guide, violet) with its words in plain text; before, it was gray and read like a log line. Webbee's own words keep her gold ✦.
+
 ## 0.7.45
 
 * Proof labels under the answer. Webbee names the capabilities `proof_labels` and `late_final`: the kernel teaches the labels (`[L1 read]`, `[L2 done]`, `[L3 checked]`, `[L4 live]`, `[unchecked]`) and checks them, and the answer ends with one quiet line, e.g. "proof: L3 checked 2 · L1 read 1", plus at most three labels it found wrong ("+N" for the rest). A headless run prints `proof: <line>` after `end:`. A turn the Guide checks strictly says so once, quietly.
