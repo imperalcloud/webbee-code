@@ -141,3 +141,65 @@ def test_the_session_takes_the_proof_mode_frame_and_the_final_proof(monkeypatch)
     assert sess.last_proof["line"].startswith("L3 checked 2") and sink._final_proof_mode == "strict"
     caps = posted["coding_context"]["client_capabilities"]
     assert "proof_labels" in caps and "late_final" in caps and "marathon" not in posted
+
+
+def test_a_late_final_is_drawn_once_whether_the_stream_or_the_inbox_comes_first():
+    P._SHOWN_LATE.clear()
+    frame = {"type": "final", "late": True, "_sse_id": "1733-0", "text": "x"}
+    assert P.late_iid(frame) == "final.1733-0"
+    assert P.late_iid({"type": "final", "_sse_id": "1733-0"}) == ""          # not late: no inbox copy exists
+    assert P.first_showing("final.1733-0") is True
+    assert P.first_showing("final.1733-0") is False                          # the other path skips it
+    P._SHOWN_LATE.clear()
+
+
+def test_the_session_acks_a_late_final_it_read_from_the_stream(monkeypatch):
+    import httpx
+    import imperal_mcp.client as ic
+    import webbee.session as S
+    import webbee.stream as ST
+    import webbee.thread as TH
+    P._SHOWN_LATE.clear()
+    monkeypatch.setattr(S, "build_coding_context", lambda root, intel=None: {
+        "cwd": root, "git": "", "tree": "", "repo_key": "x", "repo_root": root})
+
+    class _Who:
+        def __init__(self, cfg, tp): pass
+        async def whoami(self): return "user-1"
+    monkeypatch.setattr(ic, "ImperalClient", _Who)
+
+    async def _stream(client, session_id, headers_provider, *, start_id="0-0", **_kw):
+        yield {"type": "final", "task_id": "OURS", "text": "late words", "late": True, "_sse_id": "9-0"}
+    monkeypatch.setattr(ST, "stream_frames", _stream)
+    acked = []
+
+    async def fake_ack(cfg, tp, sid, iid, reader, **kw):
+        acked.append((sid, iid, reader.split(":")[0]))
+        return True
+    monkeypatch.setattr(TH, "ack_pending_steer", fake_ack)
+
+    class _Resp:
+        status_code = 200
+        def raise_for_status(self): pass
+        def json(self): return {"session_id": "sid1", "last_id": "0-0", "task_id": "OURS"}
+
+    class _Client:
+        def __init__(self, *a, **kw): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): return False
+        async def post(self, path, **kw): return _Resp()
+    monkeypatch.setattr(httpx, "AsyncClient", _Client)
+
+    class _Sink:
+        def progress(self, *a): ...
+        def usage(self, *a): ...
+
+    class _Cfg:
+        api_url = "https://api.example"
+
+    async def tp(): return "tok"
+    sess = S.AgentSession(cfg=_Cfg(), token_provider=tp, workspace_root=".")
+    assert asyncio.run(sess.run("do it", _Sink())) == "late words"
+    assert acked == [("sid1", "final.9-0", "webbee-stream")]
+    assert P.first_showing("final.9-0") is False                             # the poller will not draw it again
+    P._SHOWN_LATE.clear()

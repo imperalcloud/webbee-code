@@ -297,10 +297,10 @@ async def poll_idle_steer(cfg, token_provider, *, workspace: str, is_busy,
             if _proofs.is_late_answer(item):
                 # K2: a late answer of an earlier turn -- shown as its correction, acked, NEVER run as a new task
                 # (an older poller never gets one: the gateway serves it only to a reader with caps=late_final)
-                if on_late_answer is not None:
+                _late_iid = str(item.get("iid") or "")
+                if on_late_answer is not None and _proofs.first_showing(_late_iid):
                     with contextlib.suppress(Exception):
                         on_late_answer(item)
-                _late_iid = str(item.get("iid") or "")
                 if reader and _late_iid:
                     with contextlib.suppress(Exception):
                         await ack_pending_steer(cfg, token_provider, polled_sid, _late_iid, reader, **ack_kw)

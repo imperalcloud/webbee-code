@@ -68,6 +68,27 @@ def headless_line(proof: dict | None) -> str:
     return f"proof: {proof['line']}" if proof and proof.get("line") else ""
 
 
+_SHOWN_LATE: set[str] = set()      # "final.<stream entry id>" already drawn in this process (stream or inbox)
+
+
+def late_iid(frame) -> str:
+    """The inbox id of a late final read from the stream ("final.<its SSE id>"), "" when it is not a late one."""
+    if isinstance(frame, dict) and frame.get("late") and frame.get("_sse_id"):
+        return f"final.{frame['_sse_id']}"
+    return ""
+
+
+def first_showing(iid: str) -> bool:
+    """True the first time a late answer ``iid`` is drawn in this process; the same final read again -- from the
+    stream after the inbox, or the inbox after the stream -- is not drawn twice."""
+    if not iid:
+        return True
+    if iid in _SHOWN_LATE:
+        return False
+    _SHOWN_LATE.add(iid)
+    return True
+
+
 def is_late_answer(item) -> bool:
     """A pending-steer item that is a late answer of an earlier turn (never a task to run)."""
     return isinstance(item, dict) and str(item.get("kind") or "") == "answered"

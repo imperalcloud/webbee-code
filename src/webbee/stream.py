@@ -179,6 +179,8 @@ async def stream_frames(client, session_id: str, headers_provider, *,
                             last_id = sse.id
                         frame = _parse_frame(sse)
                         if frame is not None:
+                            if sse.id and isinstance(frame, dict):
+                                frame.setdefault("_sse_id", sse.id)   # K2: names a late final ("final.<id>")
                             clean_delay = _CLEAN_CLOSE_BASE
                             yield frame
                             if frame.get("type") == "superseded":

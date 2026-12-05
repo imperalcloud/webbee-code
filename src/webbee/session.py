@@ -1389,6 +1389,10 @@ class AgentSession:
                         if frame.get("proof") is not None or frame.get("proof_mode"):
                             _held_proof = _proofs.parse_proof(frame.get("proof")) or _held_proof
                             _held_proof_mode = _proofs.parse_mode(frame.get("proof_mode")) or _held_proof_mode
+                        _liid = _proofs.late_iid(frame)
+                        if _liid:                          # K2: shown from the stream -> the inbox copy is acked
+                            await self._ack_late_final(_liid)
+                            _proofs.first_showing(_liid)
                         continue
                     # I-VISIBLE-ASSISTANT-QUESTION: stash the kernel's own
                     # awaits_reply fact on the sink itself (run()'s return
@@ -1413,6 +1417,13 @@ class AgentSession:
                     await _drain_tools()
                     _got_final = True
                     _text = frame.get("text", "")
+                    _liid = _proofs.late_iid(frame)
+                    if _liid:
+                        # K2 (late_final): a final this client read after its turn had ended; the same answer waits in
+                        # the idle inbox as "final.<entry id>" -- ack it so it is never drawn a second time
+                        await self._ack_late_final(_liid)
+                        if not _proofs.first_showing(_liid):
+                            return ""                      # already drawn from the inbox as a correction
                     return _tag + _text if _text else ""
         finally:
             # H3: cancel any still-running tool tasks and await their cancel handlers (which kill running commands).
@@ -1434,6 +1445,18 @@ class AgentSession:
             self.release_session_lock()
 
         return ""
+
+    async def _ack_late_final(self, iid: str) -> None:
+        """K2: tell the inbox a late final was shown from the stream, so the poller never hands it over again."""
+        if not (iid and self.session_id and self.cfg is not None and self.token_provider is not None):
+            return
+        import socket
+        from webbee import thread as _thread
+        reader = f"webbee-stream:{socket.gethostname()}:{os.getpid()}"[:80]
+        try:
+            await _thread.ack_pending_steer(self.cfg, self.token_provider, self.session_id, iid, reader)
+        except Exception:
+            pass                             # fail-soft: the poller's own dedup (first_showing) still holds
 
     _result_delays = (0.5, 2.0, 5.0)   # class attr — tests override per instance
     _ack_delays = (0.2, 0.8)           # class attr — tests override per instance
