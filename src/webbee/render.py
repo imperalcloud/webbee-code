@@ -1243,8 +1243,8 @@ class RichSink:
         if not isinstance(seen, list):
             seen = []
             self._guide_lines_seen = seen
-        if seen and seen[-1] == clean:
-            return
+        if clean in seen:
+            return                       # the same remark once per turn (live 2026-12-05: a beat repeated every step)
         if (getattr(self, "_live_answer", "") or "").strip() == clean:
             self.clear_answer_delta()
         seen.append(clean)
@@ -1258,8 +1258,14 @@ class RichSink:
         if getattr(self, "_step_gap", False):
             self.console.print()
         head = Text()
-        head.append(f"{GLYPHS['brand']} ", style=brand_s)
-        head.append(i18n.t("speaker_webbee", lang=lang), style=brand_s)
+        if phase == "beat":
+            # a beat is the Guide's course remark, not Webbee's own words (owner 2026-12-05: "✦ Webbee: Снова
+            # отвлеклась…" read as her voice): under the Guide's name, quiet
+            head.append(i18n.t("speaker_guide", lang=lang), style=muted_s)
+            text_s = muted_s
+        else:
+            head.append(f"{GLYPHS['brand']} ", style=brand_s)
+            head.append(i18n.t("speaker_webbee", lang=lang), style=brand_s)
         if phase == "ack_steer":
             head.append(f" · {i18n.t('guide_ack_steer', lang=lang)}", style=muted_s)
         head.append(f" · {t_now}", style=muted_s)

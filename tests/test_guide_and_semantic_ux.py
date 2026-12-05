@@ -635,3 +635,20 @@ def test_marathon_complete_and_paused_propagate_answered_by_and_model_tier(monke
     assert getattr(sink3, "_answered_by", "") == "ultrasmart"
     assert getattr(sink3, "_final_model_tier", "") == "ultrasmart"
 
+
+
+def test_a_beat_is_the_guide_s_remark_not_webbee_s_words_and_shows_once_per_turn():
+    """Owner 2026-12-05: "✦ Webbee: Снова отвлеклась…" again and again read as her own voice -- a beat goes under the
+    Guide's name, quiet, and the same remark once per turn (not only when it follows itself)."""
+    sink, buf = _make_sink(width=90, color_mode="none", lang="ru")
+    sink.begin_turn()
+    sink.guide_say("Снова отвлеклась, возвращаюсь к патчу B.", phase="beat")
+    sink.tool_start("read_file", {"path": "a.py"})
+    sink.guide_say("Другая реплика.", phase="beat")
+    sink.guide_say("Снова отвлеклась, возвращаюсь к патчу B.", phase="beat")
+    raw = buf.getvalue()
+    assert raw.count("Снова отвлеклась") == 1
+    line = [ln for ln in raw.splitlines() if "Гид" in ln]
+    assert line and "Webbee" not in line[0] and "✦" not in line[0]
+    sink.guide_say("Гляну сейчас.", phase="opening")
+    assert "✦ Webbee" in buf.getvalue()                                  # her own lead-in stays her voice
