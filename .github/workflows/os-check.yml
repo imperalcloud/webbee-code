@@ -84,6 +84,9 @@ jobs:
       - name: install by pipx
         if: ${{ !cancelled() }}        # every check runs: one failure never hides the others
         shell: bash
+        env:
+          PIPX_HOME: ${{ runner.temp }}/pipx-home
+          PIPX_BIN_DIR: ${{ runner.temp }}/pipx-bin
         run: |
           python -m pip install pipx
           v=$(python -c "import webbee; print(webbee.__version__)")
