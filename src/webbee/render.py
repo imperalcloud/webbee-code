@@ -8,6 +8,7 @@ from rich.markdown import Markdown
 from rich.padding import Padding
 from rich.text import Text
 
+from webbee.proof_note import proof_note
 from webbee.banner_art import WEBBEE_CODE
 from webbee import i18n
 from webbee.sizing import trunc
@@ -991,8 +992,11 @@ class RichSink:
             content = _clean(item.get("content", "")).strip()
             if not content:
                 continue
-            rows.append({"content": content,
-                         "status": str(item.get("status", "") or "")})
+            row = {"content": content, "status": str(item.get("status", "") or "")}
+            note = proof_note(item)
+            if note:
+                row["proof_note"] = note       # what the open item still needs (spec v1 §P)
+            rows.append(row)
         self.current_todos[:] = rows           # in place — the panel holds this list
         try:
             self._todo_counts = (int(done), int(total))
@@ -1047,6 +1051,9 @@ class RichSink:
             first = False
             body.append(f"{glyph} ", style=g_style)
             body.append(content, style=t_style)
+            note = proof_note(item)
+            if note:
+                body.append(f" · {_clean(note)}", style=muted_s)
         parts = [header]
         if body.plain:
             parts.append(Padding(body, (0, 0, 0, BODY_INDENT)))

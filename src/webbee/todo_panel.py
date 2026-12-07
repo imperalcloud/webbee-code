@@ -9,6 +9,7 @@ redraw (in-place mutation, the twin of `remote_pending`); the scrollback
 record is the ONE inline checklist RichSink.end_turn prints per turn. Split
 into its own file like queue_panel.py to stay far under the size ceiling."""
 
+from webbee.proof_note import proof_note
 from webbee.queue_panel import _toggle_handler, one_line
 
 TP_MAX_ITEMS = 6   # item rows shown; completed collapse first, then `… +K more`
@@ -25,7 +26,8 @@ def _rows(todos) -> list:
         content = str(t.get("content", "") or "").strip()
         if not content:
             continue
-        out.append((str(t.get("status", "") or ""), content))
+        note = proof_note(t)
+        out.append((str(t.get("status", "") or ""), content + (f" · {note}" if note else "")))
     return out
 
 
