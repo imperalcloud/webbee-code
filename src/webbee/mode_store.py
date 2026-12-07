@@ -53,31 +53,38 @@ def _repo_key_for(workspace: str) -> str:
     return key
 
 
-def _path_for(workspace: str) -> str:
+def _safe_account_tag(imperal_id: str) -> str:
+    import re
+    raw = str(imperal_id or "").strip()
+    return re.sub(r"[^A-Za-z0-9_.-]+", "_", raw) if raw else ""
+
+
+def _path_for(workspace: str, imperal_id: str = "") -> str:
+    tag = _safe_account_tag(imperal_id)
+    if tag:
+        return os.path.join(_CACHE_DIR, f"mode-{tag}-{_repo_key_for(workspace)}")
     return os.path.join(_CACHE_DIR, f"mode-{_repo_key_for(workspace)}")
 
 
-def load_mode(workspace: str) -> "str | None":
-    """The remembered mode for `workspace`'s repo, or None on no file / ANY
-    error (corrupt content, permission denied, missing dir, git failure
-    inside compute_repo_key) -- never raises."""
+def load_mode(workspace: str, imperal_id: str = "") -> "str | None":
+    """The remembered mode for `workspace`'s repo (scoped by `imperal_id` when
+    provided, #3514), or None on no file / ANY error -- never raises."""
     try:
-        with open(_path_for(workspace), "r", encoding="utf-8") as f:
+        with open(_path_for(workspace, imperal_id), "r", encoding="utf-8") as f:
             mode = f.read().strip()
         return mode or None
     except Exception:
         return None
 
 
-def save_mode(workspace: str, mode: str) -> None:
-    """Remember `mode` for `workspace`'s repo -- except autopilot, which is
-    downgraded to 'default' before it's written (see module docstring).
-    Never raises: a write failure just means the next boot won't remember,
-    no worse than before this feature existed."""
+def save_mode(workspace: str, mode: str, imperal_id: str = "") -> None:
+    """Remember `mode` for `workspace`'s repo (scoped by `imperal_id` when
+    provided, #3514) -- except autopilot, which is downgraded to 'default'
+    before it's written. Never raises."""
     try:
         os.makedirs(_CACHE_DIR, exist_ok=True)
         stored = mode if mode != "autopilot" else "default"
-        with open(_path_for(workspace), "w", encoding="utf-8") as f:
+        with open(_path_for(workspace, imperal_id), "w", encoding="utf-8") as f:
             f.write(stored)
     except Exception:
         pass

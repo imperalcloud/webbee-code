@@ -370,11 +370,16 @@ def set_slot_mode(slot: SessionSlot, mode: str) -> None:
     `_confirm_autopilot`'s approval branch). Module-level so tests drive it
     directly, same testing philosophy as `_slot_ctx`/`_gate_busy`."""
     slot.mode = mode
+    _iid = ""
     if slot.agent is not None:
         slot.agent.mode = mode
+        _iid = str(getattr(slot.agent, "_imperal_id", "") or "")
         _notify_switch(slot.agent, "post_mode", mode)
     from webbee.mode_store import save_mode
-    save_mode(slot.workspace, mode)
+    if _iid:
+        save_mode(slot.workspace, mode, imperal_id=_iid)
+    else:
+        save_mode(slot.workspace, mode)
 
 
 _SWITCH_POSTS: set = set()    # in-flight switch notices (a task kept alive until it is done)
@@ -597,7 +602,8 @@ def _resolve_agent_factory(agent_factory, bundle: dict):
 
 
 async def restore_tabs(workspace: str, slots, make_slot, *, sessions_fn=None,
-                       note=None, spawn_poller=None, limit: int = 0) -> int:
+                       note=None, spawn_poller=None, limit: int = 0,
+                       imperal_id: str = "") -> int:
     """Reopen the tabs remembered from the last run (0.3.37).
 
     Closing the terminal used to be silently destructive: three tabs of live
@@ -622,7 +628,7 @@ async def restore_tabs(workspace: str, slots, make_slot, *, sessions_fn=None,
     from webbee.tab_store import load_tabs
     opened = 0
     try:
-        saved = load_tabs(workspace)
+        saved = load_tabs(workspace, imperal_id)
     except Exception:
         return 0
     if len(saved) <= 1:
@@ -631,9 +637,9 @@ async def restore_tabs(workspace: str, slots, make_slot, *, sessions_fn=None,
         sessions = await sessions_fn() if sessions_fn is not None else []
     except Exception:
         sessions = []       # no listing -> every tab restores state-only
-    plan = plan_tab_restore(saved, sessions)
+    plan = plan_tab_restore(saved[1:], sessions)
     live_n = 0
-    for rec in plan[1:]:
+    for rec in plan:
         if limit and opened >= limit:
             break
         rec_sid = str(rec.get("session_id") or "")
@@ -715,13 +721,14 @@ def snapshot_tabs(slots) -> list:
     return out
 
 
-def _save_tab_layout(workspace: str, slots) -> None:
-    """Persist the tab layout, best-effort (0.3.37). Called on the way out of
-    the dock: losing the memory is a far smaller problem than failing to exit
-    cleanly, so EVERY error is swallowed -- same posture as mode_store."""
+def _save_tab_layout(workspace: str, slots, imperal_id: str = "") -> None:
+    """Persist the tab layout, best-effort (0.3.37, scoped by imperal_id #3514).
+    Called on the way out of the dock: losing the memory is a far smaller
+    problem than failing to exit cleanly, so EVERY error is swallowed -- same
+    posture as mode_store."""
     try:
         from webbee.tab_store import save_tabs
-        save_tabs(workspace, snapshot_tabs(slots))
+        save_tabs(workspace, snapshot_tabs(slots), imperal_id)
     except Exception:
         pass
 
@@ -878,6 +885,11 @@ async def _finish_slot(cfg, token_provider, workspace, mode, *, resources: Works
     _acct_iid = str(getattr(account, "imperal_id", "") or "")
     if _acct_iid and not getattr(agent, "_imperal_id", ""):
         agent._imperal_id = _acct_iid
+    if _acct_iid and bundle.get("intel") is not None:
+        try:
+            bundle["intel"].imperal_id = _acct_iid
+        except Exception:
+            pass
     # webbee-code-model-tier-slash-command-v1: resume this repo's remembered
     # tier (git-remote-keyed, same cache dir/convention as mode_store) --
     # "" (no file / never chosen) means "server admin default", same as
@@ -1022,7 +1034,13 @@ async def _make_session_slot(cfg, token_provider, workspace, mode, *, resources:
     # MUST win over this repo's remembered mode — otherwise a new tab opened
     # from Home silently ignores the mode you just picked. Only the boot
     # first-tab (mode_pinned=False) resumes the per-repo remembered mode.
-    effective_mode = mode if mode_pinned else (await asyncio.to_thread(load_mode, workspace) or mode)
+    _acct_iid = str(getattr(account, "imperal_id", "") or "")
+    if mode_pinned:
+        effective_mode = mode
+    elif _acct_iid:
+        effective_mode = await asyncio.to_thread(load_mode, workspace, _acct_iid) or mode
+    else:
+        effective_mode = await asyncio.to_thread(load_mode, workspace) or mode
     width, _height = get_size(None)   # pre-app: same fallback tui.run_session's own sizing uses
     pane = tui.OutputPane(width=width)
     sink = RichSink(console=pane.console, on_output=pane.notify)
@@ -1265,6 +1283,7 @@ async def run_repl(cfg, mode: str = "default", *, once: bool = False, sink=None,
     # end up existing.
     account = await account_fetcher(cfg, token_provider)
     state["logged_in"] = account.signed_in
+    state["imperal_id"] = str(getattr(account, "imperal_id", "") or "")
 
     # Task 6: the exact kwargs `home.fill_home` needs, minted once and
     # reused for both the boot fill and every later stale-switch refill
@@ -1371,10 +1390,20 @@ async def run_repl(cfg, mode: str = "default", *, once: bool = False, sink=None,
                         return "continue"
                     email = "(signed in)"          # the tokens are saved: only what came after them failed
                 state["logged_in"] = True
+                try:
+                    _new_acct = await account_fetcher(cfg, token_provider)
+                    state["imperal_id"] = str(getattr(_new_acct, "imperal_id", "") or "")
+                except Exception:
+                    state["imperal_id"] = ""
                 for _s in slots.slots:
                     _ag = getattr(_s, "agent", None)
                     if _ag is not None and hasattr(_ag, "clear_identity"):
                         _ag.clear_identity()
+                    if _ag is not None and state["imperal_id"]:
+                        _ag._imperal_id = state["imperal_id"]
+                    _intel = _resources_for(getattr(_s, "workspace", "")).get("intel")
+                    if _intel is not None:
+                        _intel.imperal_id = state["imperal_id"]
                 _say(slot, f"Signed in as {email}.")
                 # what boot filled while signed out (Home's account, wallet, sessions) is filled again now, not after
                 # its 5-minute staleness
@@ -1385,10 +1414,14 @@ async def run_repl(cfg, mode: str = "default", *, once: bool = False, sink=None,
             if res.action == "logout":
                 await auth.logout(cfg)
                 state["logged_in"] = False
+                state["imperal_id"] = ""
                 for _s in slots.slots:
                     _ag = getattr(_s, "agent", None)
                     if _ag is not None and hasattr(_ag, "clear_identity"):
                         _ag.clear_identity()
+                    _intel = _resources_for(getattr(_s, "workspace", "")).get("intel")
+                    if _intel is not None:
+                        _intel.imperal_id = ""
                 _say(slot, "Signed out, local credentials removed.")
                 return "continue"
             if res.action == "sessions":
@@ -1829,7 +1862,7 @@ async def run_repl(cfg, mode: str = "default", *, once: bool = False, sink=None,
             return sid
         from webbee.steer import derive_session_id
         try:
-            return await derive_session_id(cfg, token_provider, slot.workspace, marathon=not once,
+            return await derive_session_id(cfg, token_provider, slot.workspace,
                                            slot_id=slot.slot_id)
         except Exception:
             return ""
@@ -2009,7 +2042,13 @@ async def run_repl(cfg, mode: str = "default", *, once: bool = False, sink=None,
         (was: `_steer_target(slots)`'s active-or-first-session guess, needed
         only because one process-wide poller had to pick SOME slot)."""
         _show_remote_line(slot.sink, surface, text, steer_iid)
-        await _run_turn_on(slot, text, surface=surface, steer_iid=steer_iid, on_accepted=on_accepted, origin=origin)
+        coro = _run_turn_on(slot, text, surface=surface, steer_iid=steer_iid,
+                            on_accepted=on_accepted, origin=origin)
+        start_attach_in = ui_hooks.get("start_attach_in")
+        if start_attach_in is not None:
+            await start_attach_in(slot, coro)
+        else:
+            await coro
 
     def _late_answer_on(slot: SessionSlot, item: dict) -> None:
         """K2 (late_final): the kernel's late answer of an earlier turn, taken from the idle inbox. Drawn as that
@@ -2029,11 +2068,8 @@ async def run_repl(cfg, mode: str = "default", *, once: bool = False, sink=None,
         field); `slot.agent.attach()` opens the SSE with NO start POST at
         all -- doing so alone fires client_connected server-side, which is
         what makes the kernel re-dispatch the pending request. `marathon=not
-        once` (the SAME flag `_spawn_slot_poller` already threads into
-        poll_idle_steer/derive_session_id for THIS slot's poller) so a
-        --once slot's attach derives its "coding-"-prefixed id, never the
-        "marathon-" one -- a mismatched prefix would derive a DIFFERENT,
-        wrong session id than the one whose `attach` field this actually is.
+        once` sets only the window's end rule; the session id is the same for
+        every slot shape (the gateway mints only marathon- ids).
 
         Runs through the SAME slot-explicit start seam `_home_input` uses
         (`ui_hooks["start_attach_in"]`, tui's own `_start_attach_in`) so
@@ -2577,7 +2613,8 @@ async def run_repl(cfg, mode: str = "default", *, once: bool = False, sink=None,
                                 "webbee.active_sessions", fromlist=["x"]
                             ).fetch_active_sessions(cfg, token_provider),
                             note=session_slot.sink.note if session_slot.sink else None,
-                            spawn_poller=_spawn_slot_poller)
+                            spawn_poller=_spawn_slot_poller,
+                            imperal_id=state.get("imperal_id", ""))
                     except Exception:
                         pass
 
@@ -2670,7 +2707,7 @@ async def run_repl(cfg, mode: str = "default", *, once: bool = False, sink=None,
                     # teardown ONLY for the primary window (a secondary window
                     # must not overwrite the primary window's tabs.jsonl).
                     if not _is_secondary_window:
-                        _save_tab_layout(workspace, slots)
+                        _save_tab_layout(workspace, slots, state.get("imperal_id", ""))
                     _cancel_background()
                     for _s in list(slots.slots):
                         _rel = getattr(getattr(_s, "agent", None), "release_session_lock", None)
@@ -2758,7 +2795,7 @@ async def run_repl(cfg, mode: str = "default", *, once: bool = False, sink=None,
             if await _handle(line, slots.active()) == "exit":
                 return
     finally:
-        _save_tab_layout(workspace, slots)   # 0.3.37, see the dock path above
+        _save_tab_layout(workspace, slots, state.get("imperal_id", ""))   # 0.3.37, see the dock path above
         _cancel_background()
         for _s in list(slots.slots):
             _rel = getattr(getattr(_s, "agent", None), "release_session_lock", None)

@@ -523,9 +523,12 @@ class LocalToolExecutor:
         # programmatic consumer. The file text after the header stays
         # byte-exact: edits re-read the DISK, so the header can never leak
         # into an old-string match.
+        from imperal_sdk.paths import rel_within
         rel = self._rel(a)
         p = self.resolve_in_workspace(rel)
-        rel_ws = os.path.relpath(p, self.root).replace(os.sep, "/")
+        rel_ws = rel_within(p, self.root)
+        if rel_ws is None:
+            return {"ok": False, "content": f"path '{rel}' is outside workspace"}
         from imperal_sdk.universal.kinds import never_read_at
         # owner 2026-11-15 (phase 6 decision 1): a secret file is read by its form -- a settings file's keys with every
         # value masked, key material as its line count only (imperal_sdk.secret_mask.secret_file_view)
@@ -596,7 +599,7 @@ class LocalToolExecutor:
         end = min(end, n)
 
         if not partial and n > _OUTLINE_FIRST_LINES and not secret:
-            first = self._outline_first(os.path.relpath(p, self.root), text, n, st)
+            first = self._outline_first(rel_ws, text, n, st)
             if first is not None:
                 return first
 
@@ -610,7 +613,7 @@ class LocalToolExecutor:
                 self._whole_seen[p] = st.st_mtime_ns
         else:
             body = "\n".join(lines[start:end])
-        header = self._file_header(os.path.relpath(p, self.root), n, st.st_mtime) + asked
+        header = self._file_header(rel_ws, n, st.st_mtime) + asked
         if secret:
             header += " [a secret file: keys shown, every value masked]"
         if start or end < n:
@@ -643,13 +646,17 @@ class LocalToolExecutor:
                 "outline": True, "total_lines": n, "modified": int(st.st_mtime)}
 
     def _code_text(self, a: dict):
+        from imperal_sdk.paths import rel_within
         rel = self._rel(a)
         p = self.resolve_in_workspace(rel)
-        why = refused_local(self.root, os.path.relpath(p, self.root).replace(os.sep, "/"), p)
+        rel_ws = rel_within(p, self.root)
+        if rel_ws is None:
+            raise OSError(f"path '{rel}' is outside workspace")
+        why = refused_local(self.root, rel_ws, p)
         if why:
             raise OSError(why)
         with open(p, "r", encoding="utf-8") as f:
-            return os.path.relpath(p, self.root), f.read()
+            return rel_ws, f.read()
 
     def _t_outline(self, a: dict) -> dict:
         from webbee.intel import outline as ol
@@ -707,9 +714,10 @@ class LocalToolExecutor:
             if self.indexer is not None and getattr(self.indexer, "ready", False):
                 # the index's root may be above the launch folder (Webbee started in a sub-folder of the repo,
                 # 2026-10-30 review): the path is the index's, never the launch folder's
+                from imperal_sdk.paths import rel_within
                 iroot = getattr(self.indexer, "root", "") or self.root
-                rel = os.path.relpath(os.path.join(self.root, rel), iroot)
-                if not rel.startswith(".."):
+                rel = rel_within(os.path.join(self.root, rel), iroot)
+                if rel is not None:
                     self.indexer.apply_changes([rel])
         except Exception:
             pass
@@ -788,9 +796,12 @@ class LocalToolExecutor:
         os.makedirs(os.path.dirname(p) or self.root, exist_ok=True)
         if eol == "\r\n":
             after = _norm(after, eol)
+        from imperal_sdk.paths import rel_within
         _write_text(p, after, eol)
         self._note_own_write(p)
-        self._reindex(os.path.relpath(p, self.root))
+        _rw = rel_within(p, self.root)
+        if _rw is not None:
+            self._reindex(_rw)
         out = {"ok": True, "content": f"wrote {rel}" + stale}
         diff = _unified_diff(rel, before, after)
         if diff:
@@ -812,8 +823,11 @@ class LocalToolExecutor:
         sep = "\n" if before and not before.endswith("\n") else ""
         with open(p, "a", encoding="utf-8") as fh:
             fh.write(sep + add)
+        from imperal_sdk.paths import rel_within
         self._note_own_write(p)
-        self._reindex(os.path.relpath(p, self.root))
+        _rw = rel_within(p, self.root)
+        if _rw is not None:
+            self._reindex(_rw)
         total = (before + sep + add).count("\n") + (0 if (before + sep + add).endswith("\n") else 1)
         return {"ok": True, "content": f"appended {len(add)} chars to {rel} (now {total} lines)"}
 
@@ -840,9 +854,12 @@ class LocalToolExecutor:
                     f"old string occurs {n} times; add surrounding context to make it "
                     f"unique, or pass replace_all=true to replace every occurrence"}
         after = text.replace(old, new) if replace_all else text.replace(old, new, 1)
+        from imperal_sdk.paths import rel_within
         _write_text(p, after, eol)
         self._note_own_write(p)
-        self._reindex(os.path.relpath(p, self.root))
+        _rw = rel_within(p, self.root)
+        if _rw is not None:
+            self._reindex(_rw)
         note = f" ({n} occurrences)" if replace_all and n > 1 else ""
         out = {"ok": True, "content": f"edited {rel}{note}" + stale}
         diff = _unified_diff(rel, text, after)
@@ -915,8 +932,11 @@ class LocalToolExecutor:
             _write_text(p, text.replace(old, new, 1), eol)
             self._note_own_write(p)
             applied.append(rel)
+        from imperal_sdk.paths import rel_within
         for rel in dict.fromkeys(applied):
-            self._reindex(os.path.relpath(self.resolve_in_workspace(rel), self.root))
+            _rw = rel_within(self.resolve_in_workspace(rel), self.root)
+            if _rw is not None:
+                self._reindex(_rw)
         stale = ("\n⚠ changed on disk since you last read: " + ", ".join(stale_rels)
                  + " — re-read to be safe") if stale_rels else ""
         diffs = []
@@ -1005,8 +1025,9 @@ class LocalToolExecutor:
         for p, mt in list(self._read_mtimes.items()):
             try:
                 if os.stat(p).st_mtime_ns == mt:
-                    rel = os.path.relpath(p, base).replace(os.sep, "/")
-                    if not rel.startswith("../"):
+                    from imperal_sdk.paths import rel_within
+                    rel = rel_within(p, base)
+                    if rel is not None:
                         own.add(rel)
             except OSError:
                 continue
@@ -1163,13 +1184,19 @@ class LocalToolExecutor:
                 continue
             dns[:] = sorted(d for d in dns if d not in WALK_IGNORE_DIRS
                             and not d.startswith("."))
-            rel_dir = os.path.relpath(dp, base)
-            cur = 1 if rel_dir == "." else rel_dir.count(os.sep) + 2
+            from imperal_sdk.paths import rel_within
+            rel_dir = rel_within(dp, base)
+            if rel_dir is None:
+                dns[:] = []
+                continue
+            cur = 1 if rel_dir == "." else rel_dir.count("/") + 2
             if cur > depth:
                 dns[:] = []
                 continue
             for d in dns:
-                rows.append(("dir", os.path.relpath(os.path.join(dp, d), base), None, None))
+                _rd = rel_within(os.path.join(dp, d), base)
+                if _rd is not None:
+                    rows.append(("dir", _rd, None, None))
             for fn in sorted(fns):
                 if fn.startswith("."):
                     continue
@@ -1185,7 +1212,9 @@ class LocalToolExecutor:
                             nlines = sum(1 for _ in f)
                     except (UnicodeDecodeError, OSError):
                         nlines = None
-                rows.append(("file", os.path.relpath(fp, base), size, nlines))
+                _rf = rel_within(fp, base)
+                if _rf is not None:
+                    rows.append(("file", _rf, size, nlines))
             if cur >= depth:
                 dns[:] = []
             if len(rows) > 1000:
@@ -1213,9 +1242,15 @@ class LocalToolExecutor:
         if os.path.isabs(pattern) or ".." in pattern.replace("\\", "/").split("/"):
             return {"ok": False, "content": "glob: the pattern must stay inside the workspace (no absolute path, no ..)"}
         base = os.path.join(self.root, pattern)
+        from imperal_sdk.paths import is_within, rel_within
         base_real = os.path.realpath(self.root)
-        rels = sorted(os.path.relpath(p, self.root) for p in _g.glob(base, recursive=True)
-                      if os.path.realpath(p) == base_real or os.path.realpath(p).startswith(base_real + os.sep))
+        rels = []
+        for p in _g.glob(base, recursive=True):
+            if is_within(os.path.realpath(p), base_real):
+                _r = rel_within(p, self.root)
+                if _r is not None:
+                    rels.append(_r)
+        rels.sort()
         shown = rels[:_GLOB_MAX]
         more = f"\n… ⚠ {len(rels) - _GLOB_MAX:,} more match(es) not shown -- narrow the pattern" if len(rels) > _GLOB_MAX else ""
         return {"ok": True, "content": ("\n".join(shown) + more) or "(no matches)"}
@@ -1294,7 +1329,10 @@ class LocalToolExecutor:
             return "", f"root '{root}' is outside the workspace {base}"
         if not os.path.isdir(full):
             return "", f"root '{root}' does not exist (looked for {full}); a relative root is taken from {base}"
-        rel = os.path.relpath(full, base).replace(os.sep, "/")
+        from imperal_sdk.paths import rel_within
+        rel = rel_within(full, base)
+        if rel is None:
+            return "", f"root '{root}' is outside the workspace {base}"
         return ("" if rel == "." else rel), ""
 
     def _cpc_local(self, verb: str, a: dict) -> dict:

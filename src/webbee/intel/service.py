@@ -124,11 +124,15 @@ def _stats_of(root: str, rels) -> dict:
 
 
 def _walk(root: str, limit: int = 20000) -> list[str]:
+    from imperal_sdk.paths import rel_within
     out = []
     for dp, dns, fns in os.walk(root):
         dns[:] = [d for d in dns if not skipped_dir(dp, d)]
         for fn in fns:
-            out.append(os.path.relpath(os.path.join(dp, fn), root))
+            rel = rel_within(os.path.join(dp, fn), root)
+            if rel is None:
+                continue
+            out.append(rel)
             if len(out) >= limit:
                 return out
     return out
@@ -176,9 +180,13 @@ def _index_listing(root: str, focus: str | None = None, limit: int = UNIT_MAX_FI
     # a minimal Linux): every .gitignore on the way applies, read here (06.11 report: none applied, ~19.6k dump and
     # screenshot files were indexed). The same parser as the SFTP listing (imperal_sdk.code_index.gitignore_rules).
     from imperal_sdk.code_index import gitignore_rules, gitignored
+    from imperal_sdk.paths import rel_within
     rules: list | None = None if listed is not None else []
     for dp, dns, fns in os.walk(root):
-        here = os.path.relpath(dp, root).replace(os.sep, "/")
+        here = rel_within(dp, root)
+        if here is None:
+            dns[:] = []
+            continue
         if rules is not None and ".gitignore" in fns:
             try:
                 with open(os.path.join(dp, ".gitignore"), encoding="utf-8", errors="replace") as fh:
@@ -268,6 +276,7 @@ class IntelService:
         self._progress = {"indexed": 0, "total": 0, "skipped": {"placeholder": 0, "over_cap": 0, "unread": 0},
                           "focus_done": False}
         self.repo_key = repo_key
+        self.imperal_id = ""               # account scope for vault-keys.json (#3514)
         self.cache_dir = cache_dir or store.default_dir()
         self.cache_key = store.cache_key(self.root)      # one cache folder per repository (owner 2026-11-15)
         self.index: ProjectIndex | None = None
@@ -642,7 +651,7 @@ class IntelService:
                 repos[name] = str(out["repo_key"])
         out = {"repo_key": "", "repos": repos}
         if repos and rels is None:
-            remember_keys(self.root, out)
+            remember_keys(self.root, out, imperal_id=self.imperal_id)
         if repos:
             self.last_sync = out
             self.last_sync_ok_at = time.time()
@@ -696,7 +705,7 @@ class IntelService:
                     return {}
                 out = asyncio.run(vault_sync(client, meta, listing, read, measured))
                 if out.get("repo_key") and rels is None and os.path.realpath(root) == os.path.realpath(self.root):
-                    remember_keys(root, out)
+                    remember_keys(root, out, imperal_id=self.imperal_id)
                 if sig and out.get("repo_key"):
                     self._synced_sigs[root] = (sig, str(out["repo_key"]), time.time())
                 elif rels is not None:
@@ -733,7 +742,7 @@ class IntelService:
             # -- with the keys the vault confirmed for this folder last time, so the cloud graph answers meanwhile
             # (marked by its age). Only the first run: after it, each answer waits for its own sync (report 06.11 #2:
             # every tool call queued a sync and every kernel ask met one running -- "pending" for a whole session)
-            known = remembered_keys(self.root)
+            known = remembered_keys(self.root, imperal_id=self.imperal_id)
             return {"pending": "the first code sync of this workspace is still running -- "
                                + ("the cloud graph answers from the last confirmed sync"
                                   if known else "the local index answers until it ends"),
@@ -978,17 +987,24 @@ def repo_of(rel: str, repos) -> str:
 _KEYS_FILE = os.path.join(os.path.expanduser("~"), ".local", "share", "webbee", "vault-keys.json")
 
 
-def remembered_keys(root: str) -> dict:
-    """``{repo_key | repos, synced_at}`` the vault last confirmed for ``root`` on this machine, or {}."""
+def _keys_entry_key(root: str, imperal_id: str = "") -> str:
+    real = os.path.realpath(root)
+    iid = str(imperal_id or "").strip()
+    return f"{iid}|{real}" if iid else real
+
+
+def remembered_keys(root: str, imperal_id: str = "") -> dict:
+    """``{repo_key | repos, synced_at}`` the vault last confirmed for ``root`` on this machine
+    (scoped by ``imperal_id`` when provided, #3514), or {}."""
     try:
         with open(_KEYS_FILE, encoding="utf-8") as f:
-            got = json.load(f).get(os.path.realpath(root)) or {}
+            got = json.load(f).get(_keys_entry_key(root, imperal_id)) or {}
         return got if isinstance(got, dict) and (got.get("repo_key") or got.get("repos")) else {}
     except (OSError, ValueError, AttributeError):
         return {}
 
 
-def remember_keys(root: str, out: dict) -> None:
+def remember_keys(root: str, out: dict, imperal_id: str = "") -> None:
     keys = {k: out[k] for k in ("repo_key", "repos") if out.get(k)}
     if not keys:
         return
@@ -999,7 +1015,7 @@ def remember_keys(root: str, out: dict) -> None:
             data = data if isinstance(data, dict) else {}
         except (OSError, ValueError):
             data = {}
-        data[os.path.realpath(root)] = {**keys, "synced_at": time.time()}
+        data[_keys_entry_key(root, imperal_id)] = {**keys, "synced_at": time.time()}
         if len(data) > 200:          # bounded: the newest roots
             data = dict(sorted(data.items(), key=lambda kv: -float((kv[1] or {}).get("synced_at") or 0))[:200])
         os.makedirs(os.path.dirname(_KEYS_FILE), exist_ok=True)

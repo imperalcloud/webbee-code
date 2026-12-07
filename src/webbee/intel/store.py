@@ -57,13 +57,17 @@ def cache_key(root: str) -> str:
     """The cache key of a folder: its repository's key; a folder inside a repository adds a hash of its path there
     (``<repo key>/<12 hex>``) -- a file in the repository's folder, never a folder of its own."""
     import hashlib
+    from imperal_sdk.paths import rel_within
     from webbee.repo import compute_repo_key, find_repo_root
     real = os.path.realpath(root)
     top = find_repo_root(real)
     key = compute_repo_key(top)
     if top == real:
         return key
-    rel = os.path.relpath(real, top).replace(os.sep, "/")
+    rel = rel_within(real, top)
+    if rel is None:
+        # Cross-drive junction/symlink on Windows: hash the resolved path so it never crashes and never collides with root
+        rel = real.replace(os.sep, "/")
     return key + "/" + hashlib.sha256(rel.encode("utf-8")).hexdigest()[:12]
 
 

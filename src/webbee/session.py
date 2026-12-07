@@ -361,6 +361,7 @@ class AgentSession:
         from webbee.instance_lock import get_instance_id
         self.instance_id: str = get_instance_id() if instance_id is None else str(instance_id)
         self.superseded: bool = False
+        self._serving = asyncio.Lock()
         self._session_lock = None
         self._session_lock_sid: str = ""
         self._session_lock_holder: str = ""
@@ -572,8 +573,10 @@ class AgentSession:
         return await self._post_switch("tier", {"tier": tier})
 
     def clear_identity(self) -> None:
-        """Drop cached imperal_id (called on /logout or /login)."""
+        """Drop cached imperal_id and active session binding (called on /logout or /login, #3514)."""
         self._imperal_id = ""
+        self.session_id = ""
+        self.release_session_lock()
 
     async def _resolve_imperal_id(self) -> str:
         if self._imperal_id:
@@ -706,7 +709,7 @@ class AgentSession:
 
         sid = str(session_id or "").strip() or await derive_session_id(
             self.cfg, self.token_provider, self.workspace_root,
-            marathon=marathon, slot_id=self.slot_id)
+            slot_id=self.slot_id)
         executor = LocalToolExecutor(self.workspace_root, indexer=self._intel,
                                      shadow=self._shadow,
                                      client_factory=self._file_client_factory())
@@ -738,6 +741,18 @@ class AgentSession:
     async def _serve_stream(self, sink, client, session_id: str, start_id: str,
                             task_id: str, executor, *, marathon: bool = False,
                             force_takeover: bool = False) -> str:
+        """One active SSE stream per AgentSession at a time (client_connected
+        storm defense): a second turn on the same session waits for the first
+        instead of opening a parallel socket with the same X-Webbee-Instance."""
+        async with self._serving:
+            return await self._serve_stream_locked(
+                sink, client, session_id, start_id, task_id, executor,
+                marathon=marathon, force_takeover=force_takeover,
+            )
+
+    async def _serve_stream_locked(self, sink, client, session_id: str, start_id: str,
+                                   task_id: str, executor, *, marathon: bool = False,
+                                   force_takeover: bool = False) -> str:
         """The frame-loop phase of ONE coding turn -- factored out of `run()`
         (behavior-preserving split) so `attach()` (no start POST at all --
         see there) can drive the identical loop against a session id it
@@ -1442,6 +1457,12 @@ class AgentSession:
                 clear_answer_delta(sink)
             if carry_task is not None:
                 await _retire(carry_task)
+            _aclose = getattr(stream, "aclose", None)
+            if _aclose is not None:
+                try:
+                    await _aclose()
+                except Exception:
+                    pass
             self.release_session_lock()
 
         return ""

@@ -1014,6 +1014,80 @@ def test_steer_pickup_renders_remote_line_and_runs_tagged_turn(monkeypatch):
     assert captured["marathon"] is True
 
 
+def test_steer_submit_routes_through_start_attach_in_under_dock(monkeypatch, tmp_path):
+    """Under a dock, _steer_submit_on must route remote turns through
+    ui_hooks['start_attach_in'] so slot.turn['task'] tracks the remote turn
+    and prevents duplicate stream opens (client_connected storm fix)."""
+    import io
+    import sys
+    from types import SimpleNamespace
+
+    import webbee.active_sessions as AS
+    import webbee.boot as B
+    import webbee.steer as SP
+    import webbee.tab_store as TS
+    import webbee.tui as T
+    from webbee.config import Config
+
+    monkeypatch.setattr(TS, "_CACHE_DIR", str(tmp_path))
+    monkeypatch.setattr(B, "_open_dock_stderr_log", lambda: io.StringIO())
+
+    async def _zero(*a, **kw):
+        return 0
+
+    async def _empty(*a, **kw):
+        return []
+
+    monkeypatch.setattr(B, "replay_thread", _zero)
+    monkeypatch.setattr(AS, "fetch_active_sessions", _empty)
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: True))
+
+    attach_calls = []
+
+    async def _scenario():
+        hook_ready = asyncio.Event()
+        submit_done = asyncio.Event()
+
+        async def fake_run_session(*, slots, ui_hooks, **kw):
+            def _start_attach_in(slot, coro):
+                attach_calls.append(slot)
+                return asyncio.create_task(coro)
+
+            ui_hooks["start_attach_in"] = _start_attach_in
+            hook_ready.set()
+            await asyncio.wait_for(submit_done.wait(), timeout=5.0)
+            return True
+
+        async def spy_poller(cfg, token_provider, *, workspace, is_busy, submit, **kw):
+            await asyncio.wait_for(hook_ready.wait(), timeout=5.0)
+            await submit("push from panel", "panel", "iid-99")
+            submit_done.set()
+
+        monkeypatch.setattr(T, "run_session", fake_run_session)
+        monkeypatch.setattr(SP, "poll_idle_steer", spy_poller)
+
+        agent = SurfaceAgent()
+        cfg = Config(api_url="http://x", panel_url="http://p")
+        await run_repl(
+            cfg, "default", sink=None,
+            agent_factory=lambda c, tp, ws, m: agent,
+            read_line=input,
+            auth=FakeAuth(),
+            account_fetcher=_fake_account_fetcher,
+            sessions_client=FakeSessions(),
+            intel_factory=lambda cfg, ws: _NoopIntel(),
+            shadow_factory=lambda cfg, ws: None,
+        )
+        return agent
+
+    agent = asyncio.run(_scenario())
+    assert len(attach_calls) == 1
+    assert attach_calls[0].agent is agent
+    steer_runs = [r for r in agent.runs if r["task"] == "push from panel"]
+    assert steer_runs and steer_runs[0]["surface"] == "panel"
+    assert steer_runs[0]["steer_iid"] == "iid-99"
+
+
 def test_steer_poller_busy_gate_reads_sink(monkeypatch):
     import webbee.steer as SP
     captured = {}
@@ -1093,7 +1167,7 @@ def test_steer_poller_once_mode_polls_coding_session(monkeypatch):
     monkeypatch.setattr(SP, "poll_idle_steer", spy_poller)
     sink, agent = _run(read_line=_lines("hello", "/exit"), agent=SurfaceAgent(),
                        once=True)
-    assert captured["marathon"] is False    # -> coding-{iid}-r{key} derivation
+    assert captured["marathon"] is False    # the --once end rule; the session id is marathon- either way
 
 
 def test_steer_poller_cancelled_on_exit(monkeypatch):
@@ -1137,10 +1211,8 @@ def test_spawn_slot_poller_wires_attach_turn_to_slot_agent_attach(monkeypatch):
 
 
 def test_attach_turn_threads_marathon_flag_matching_once_mode(monkeypatch):
-    # A --once slot's poller derives the "coding-"-prefixed session id
-    # (marathon=not once); attach() must derive the SAME prefix or it
-    # resumes a DIFFERENT (wrong) session than the one whose `attach`
-    # field this actually is.
+    # A --once slot's attach keeps marathon=False for its window end rule
+    # (the session id itself is always marathon- under the gateway's one form).
     import webbee.steer as SP
     captured = {}
 

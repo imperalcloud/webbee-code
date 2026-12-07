@@ -65,11 +65,14 @@ def test_derive_session_id_is_real_repo_session_not_boot_placeholder(monkeypatch
     assert not sid.endswith("-rboot")
 
 
-def test_derive_session_id_coding_prefix_for_once_mode(monkeypatch):
-    # --once turns POST marathon=False -> the gateway prefixes "coding-".
+def test_derive_session_id_is_the_gateways_one_form_for_every_slot_shape(monkeypatch):
+    # the gateway mints only marathon- ids (router.py marathon-only cut): a --once slot's poller and attach must
+    # address that same id, or idle pickup and attach miss the session
     _patch_identity(monkeypatch)
-    sid = asyncio.run(SP.derive_session_id(_Cfg(), _tp, "/repo", marathon=False))
-    assert sid == "coding-user-1-rab12cd34ef56"
+    sid = asyncio.run(SP.derive_session_id(_Cfg(), _tp, "/repo"))
+    assert sid == "marathon-user-1-rab12cd34ef56"
+    import inspect
+    assert "marathon" not in inspect.signature(SP.derive_session_id).parameters
 
 
 def test_derive_session_id_appends_slot_suffix_when_given(monkeypatch):

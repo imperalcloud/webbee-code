@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.7.47
+
+* Account isolation for local sessions and caches. Restored tabs (`tab_store`), remembered modes (`mode_store`), and synced code-index keys (`intel/service`) are now scoped by `imperal_id`; foreign or legacy account-blind entries are dropped, signing out or switching accounts clears in-memory identity and caches, and closed tabs without a saved draft are no longer resurrected on restart.
+* Fixed duplicate `client_connected` attach loops. Remote/idle steer turns now run through the slot's single attach seam (`start_attach_in`) with unified `marathon-` session IDs and guaranteed SSE stream teardown, preventing parallel streams from fighting over the executor lease.
+* Safe cross-drive and UNC paths on Windows. Tools, coding context, and code intelligence now use `imperal_sdk.paths.rel_within` so cross-mount paths or symlinks never crash with `ValueError: path is on mount ...`.
+* Open plan items show what they still need (answer, waiter, or missing proof level) as sent by the kernel.
+* Dependency bumps: requires `imperal-mcp>=0.9.31` and `imperal-sdk[universal-index]>=6.18.2`.
+
 ## 0.7.46
 
 * The Guide is easy to tell apart. Its remark during the work now goes under its own star and colour (✧ Guide, violet) with its words in plain text; before, it was gray and read like a log line. Webbee's own words keep her gold ✦.

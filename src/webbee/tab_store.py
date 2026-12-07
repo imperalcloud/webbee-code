@@ -49,8 +49,47 @@ def _repo_key_for(workspace: str) -> str:
     return key
 
 
-def _path_for(workspace: str) -> str:
+def _safe_account_tag(imperal_id: str) -> str:
+    """Filesystem-safe account fragment for per-account cache isolation (#3514)."""
+    import re
+    raw = str(imperal_id or "").strip()
+    if not raw:
+        return ""
+    return re.sub(r"[^A-Za-z0-9_.-]+", "_", raw)
+
+
+def _legacy_path_for(workspace: str) -> str:
     return os.path.join(_CACHE_DIR, f"tabs-{_repo_key_for(workspace)}.jsonl")
+
+
+def _path_for(workspace: str, imperal_id: str = "") -> str:
+    tag = _safe_account_tag(imperal_id)
+    if not tag:
+        return ""
+    return os.path.join(_CACHE_DIR, f"tabs-{tag}-{_repo_key_for(workspace)}.jsonl")
+
+
+def _session_belongs_to_account(session_id: str, imperal_id: str) -> bool:
+    """Belt-and-suspenders ownership check (#3514): a non-empty session_id in an
+    account's tab file MUST belong to that exact account."""
+    sid = str(session_id or "").strip()
+    if not sid:
+        return True
+    iid = str(imperal_id or "").strip()
+    if not iid:
+        return False
+    return sid.startswith(f"marathon-{iid}-") or sid.startswith(f"coding-{iid}-")
+
+
+def _drop_legacy_tabs_file(workspace: str) -> None:
+    """Remove any old account-blind `tabs-{repo_key}.jsonl` file (best-effort)
+    so pre-fix cache files can never linger on disk (#3514)."""
+    try:
+        legacy = _legacy_path_for(workspace)
+        if os.path.exists(legacy):
+            os.remove(legacy)
+    except Exception:
+        pass
 
 
 def tab_record(session_id: str = "", label: str = "", mode: str = "default",
@@ -75,13 +114,21 @@ def tab_record(session_id: str = "", label: str = "", mode: str = "default",
     }
 
 
-def load_tabs(workspace: str) -> list:
-    """The remembered tabs for `workspace`'s repo, oldest-first, or [] on no
-    file / ANY error. Individual corrupt lines are SKIPPED, not fatal: one bad
-    line must never cost you the other two tabs. Capped at MAX_TABS."""
+def load_tabs(workspace: str, imperal_id: str = "") -> list:
+    """The remembered tabs for `workspace`'s repo and `imperal_id`, oldest-first,
+    or [] on missing account / no file / ANY error. Individual corrupt lines and
+    records belonging to a different account are SKIPPED, never fatal (#3514).
+    Capped at MAX_TABS."""
+    iid = str(imperal_id or "").strip()
+    if not iid:
+        return []
+    _drop_legacy_tabs_file(workspace)
     out: list = []
     try:
-        with open(_path_for(workspace), "r", encoding="utf-8") as f:
+        path = _path_for(workspace, iid)
+        if not path:
+            return []
+        with open(path, "r", encoding="utf-8") as f:
             for line in f:
                 line = line.strip()
                 if not line:
@@ -92,11 +139,14 @@ def load_tabs(workspace: str) -> list:
                 except Exception:
                     continue          # one unreadable tab, not a broken layout
                 if isinstance(rec, dict):
-                    out.append(tab_record(**{
+                    item = tab_record(**{
                         **{k: rec.get(k, "") for k in
                            ("session_id", "label", "mode", "workspace", "draft")},
                         "created_at": rec.get("created_at", 0.0),
-                    }))
+                    })
+                    if not _session_belongs_to_account(item["session_id"], iid):
+                        continue
+                    out.append(item)
                 if len(out) >= MAX_TABS:
                     break
     except Exception:
@@ -104,31 +154,46 @@ def load_tabs(workspace: str) -> list:
     return out
 
 
-def save_tabs(workspace: str, tabs: list) -> None:
-    """Remember `tabs` (a list of dicts/records, oldest-first) for this repo.
-    Written whole (replace, not append) so the file always mirrors the CURRENT
-    layout -- a closed tab genuinely disappears. Never raises."""
+def save_tabs(workspace: str, tabs: list, imperal_id: str = "") -> None:
+    """Remember `tabs` (a list of dicts/records, oldest-first) for this repo and
+    account (`imperal_id`). No-op when not signed in (`imperal_id` empty) so
+    tabs never leak into an account-blind file (#3514). Written whole (replace,
+    not append) so the file always mirrors the CURRENT layout. Never raises."""
+    iid = str(imperal_id or "").strip()
+    if not iid:
+        return
     try:
         os.makedirs(_CACHE_DIR, exist_ok=True)
+        _drop_legacy_tabs_file(workspace)
+        path = _path_for(workspace, iid)
+        if not path:
+            return
         lines = []
         for t in list(tabs)[:MAX_TABS]:
             if not isinstance(t, dict):
                 continue
             import json
-            lines.append(json.dumps(tab_record(**{k: t.get(k, "") for k in
-                                                  ("session_id", "label", "mode",
-                                                   "workspace", "draft")}),
-                                    ensure_ascii=False))
-        with open(_path_for(workspace), "w", encoding="utf-8") as f:
+            item = tab_record(**{
+                **{k: t.get(k, "") for k in
+                   ("session_id", "label", "mode", "workspace", "draft")},
+                "created_at": t.get("created_at", 0.0),
+            })
+            if not _session_belongs_to_account(item["session_id"], iid):
+                continue
+            lines.append(json.dumps(item, ensure_ascii=False))
+        with open(path, "w", encoding="utf-8") as f:
             f.write("\n".join(lines) + ("\n" if lines else ""))
     except Exception:
         pass
 
 
-def clear_tabs(workspace: str) -> None:
-    """Forget this repo's remembered layout (a clean `/exit` of the LAST tab,
-    or a user who wants a fresh dock). Never raises."""
+def clear_tabs(workspace: str, imperal_id: str = "") -> None:
+    """Forget this repo's remembered layout for `imperal_id` (and any legacy
+    account-blind file). Never raises."""
     try:
-        os.remove(_path_for(workspace))
+        _drop_legacy_tabs_file(workspace)
+        path = _path_for(workspace, imperal_id)
+        if path:
+            os.remove(path)
     except Exception:
         pass

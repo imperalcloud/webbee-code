@@ -42,12 +42,16 @@ def build_coding_context(workspace_root: str, intel=None) -> dict:
         git = proc.stdout if proc.returncode == 0 else ""
     except (OSError, subprocess.SubprocessError):
         git = ""
+    from imperal_sdk.paths import rel_within
     paths = []
     for dirpath, dirnames, filenames in os.walk(cwd):
         dirnames[:] = [d for d in dirnames
                        if d not in WALK_IGNORE_DIRS and not d.startswith(".")]
         for fn in filenames:
-            paths.append(os.path.relpath(os.path.join(dirpath, fn), cwd))
+            rel = rel_within(os.path.join(dirpath, fn), cwd)
+            if rel is None:
+                continue
+            paths.append(rel)
             if len(paths) >= 200:
                 break
         if len(paths) >= 200:

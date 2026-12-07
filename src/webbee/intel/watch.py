@@ -75,10 +75,10 @@ async def _follow(stream, root: str, on_change) -> None:
         for _chg, path in changes:
             if _ignored(path, root):
                 continue
-            try:
-                rels.add(os.path.relpath(path, root))
-            except ValueError:
-                pass
+            from imperal_sdk.paths import rel_within
+            rel = rel_within(path, root)
+            if rel is not None:
+                rels.add(rel)
         if rels:
             try:
                 # Off the event loop: on_change (apply_changes) does sync

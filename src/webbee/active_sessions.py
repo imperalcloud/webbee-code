@@ -110,9 +110,15 @@ def plan_tab_restore(saved: list, sessions: list[dict]) -> list:
         if not isinstance(rec, dict):
             continue
         sid = str(rec.get("session_id") or "")
+        draft = str(rec.get("draft") or "")
         s = live.get(sid)
+        attach = bool(sid and s is not None)
+        # #3514: never resurrect a closed/stale session tab unless the user left
+        # an unsent draft in it (closed tabs with no live run and no draft stay closed).
+        if not attach and not draft.strip():
+            continue
         item = dict(rec)
-        item["attach"] = bool(sid and s is not None)
+        item["attach"] = attach
         item["pending_consent"] = bool((s or {}).get("pending_consent"))
         out.append(item)
     return out

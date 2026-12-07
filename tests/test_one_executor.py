@@ -322,7 +322,7 @@ def test_restore_tabs_skips_session_held_by_another_window(tmp_path, monkeypatch
         tab_store.tab_record(session_id="marathon-u-rrk1-sboot", label="boot"),
         tab_store.tab_record(session_id=held_sid, label="in-use"),
         tab_store.tab_record(session_id=free_sid, label="free"),
-    ])
+    ], "u")
 
     class _S:
         def __init__(self):
@@ -347,7 +347,10 @@ def test_restore_tabs_skips_session_held_by_another_window(tmp_path, monkeypatch
         async def _mk(rec):
             return _S()
 
-        opened = asyncio.run(restore_tabs("/w", mgr, _mk))
+        async def _live():
+            return [{"session_id": held_sid}, {"session_id": free_sid}]
+
+        opened = asyncio.run(restore_tabs("/w", mgr, _mk, sessions_fn=_live, imperal_id="u"))
         assert opened == 1
         assert [s.label for s in mgr.slots] == ["free"]
     finally:
@@ -393,3 +396,52 @@ def test_run_headless_secondary_mints_slot_id_when_repo_lock_held(monkeypatch):
     assert len(captured["slot_id"]) == 6
     assert captured.get("released") is True
     assert lock.closed is True
+
+
+# ── 8. One active SSE stream per AgentSession + clean stream.aclose() ────────
+
+def test_serve_stream_serializes_concurrent_calls_and_closes_stream(monkeypatch, tmp_path):
+    import webbee.stream as ST
+
+    active = 0
+    max_active = 0
+    closed = 0
+    first_entered = asyncio.Event()
+    release_first = asyncio.Event()
+
+    async def fake_stream(client, sid, headers, start_id="0-0", **kw):
+        nonlocal active, max_active, closed
+        active += 1
+        max_active = max(max_active, active)
+        try:
+            if not first_entered.is_set():
+                first_entered.set()
+                await release_first.wait()
+            yield {"type": "final", "text": "ok", "task_id": "t1"}
+        finally:
+            active -= 1
+            closed += 1
+
+    monkeypatch.setattr(ST, "stream_frames", fake_stream)
+    agent = AgentSession(_cfg(), _tok, str(tmp_path), mode="autopilot")
+
+    async def _run_both():
+        class _Exec:
+            def cancel_running(self):
+                pass
+        t1 = asyncio.create_task(
+            agent._serve_stream(_FakeSink(), None, "marathon-u-r1-s1", "0-0", "t1", _Exec())
+        )
+        await first_entered.wait()
+        t2 = asyncio.create_task(
+            agent._serve_stream(_FakeSink(), None, "marathon-u-r1-s1", "0-0", "t1", _Exec())
+        )
+        await asyncio.sleep(0.02)
+        assert max_active == 1
+        release_first.set()
+        return await asyncio.gather(t1, t2)
+
+    r1, r2 = asyncio.run(_run_both())
+    assert r1 == "ok" and r2 == "ok"
+    assert max_active == 1
+    assert closed == 2

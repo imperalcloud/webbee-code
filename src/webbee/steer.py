@@ -24,11 +24,12 @@ from webbee import proofs as _proofs
 _POLL_INTERVAL = 4.0
 
 
-async def derive_session_id(cfg, token_provider, workspace: str, *,
-                            marathon: bool = True, slot_id: str = "") -> str:
+async def derive_session_id(cfg, token_provider, workspace: str, *, slot_id: str = "") -> str:
     """The REAL session id THIS terminal's turns use, derivable BEFORE any
     turn has run: the gateway keys coding sessions stable per user+repo as
-    `{marathon|coding}-{imperal_id}-r{repo_key}` (agent_sessions/router.py)
+    `marathon-{imperal_id}-r{repo_key}` (agent_sessions/router.py: the only form
+    a new session gets since the marathon-only cut; an old `coding-` id is still
+    owned there but never minted, so a client never derives one)
     from the repo_key the client itself sends in coding_context
     (coding_context.build_coding_context -> repo.compute_repo_key). The boot-replay
     placeholder (`marathon-{iid}-rboot`) would pass the gateway's ownership
@@ -49,8 +50,7 @@ async def derive_session_id(cfg, token_provider, workspace: str, *,
         from webbee.repo import compute_repo_key, find_repo_root
         return compute_repo_key(find_repo_root(workspace))
 
-    prefix = "marathon" if marathon else "coding"
-    sid = f"{prefix}-{imperal_id}-r{await asyncio.to_thread(_repo_key)}"
+    sid = f"marathon-{imperal_id}-r{await asyncio.to_thread(_repo_key)}"
     return f"{sid}-s{slot_id}" if slot_id else sid
 
 
@@ -247,8 +247,7 @@ async def poll_idle_steer(cfg, token_provider, *, workspace: str, is_busy,
                 if not sid:
                     if not derived:
                         derived = await derive_session_id(
-                            cfg, token_provider, workspace, marathon=marathon,
-                            slot_id=slot_id)
+                            cfg, token_provider, workspace, slot_id=slot_id)
                     sid = derived
                 # Old-style test doubles for fetch_pending_steer don't accept
                 # a client/mode kwarg -- only pass either when the repl
