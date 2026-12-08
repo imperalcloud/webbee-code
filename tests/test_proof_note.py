@@ -39,3 +39,17 @@ def test_a_long_answer_is_cut_to_one_line():
 def test_the_docked_panel_shows_the_note_after_the_item():
     out = _text(todo_fragments([{"content": "run the suite", "status": "in_progress", "level": LEVEL}]))
     assert "run the suite · level now L1 read, needs L3 checked" in out
+
+
+def test_waiting_on_deps_shows_after_numbers_and_yields_to_answer_or_wait():
+    assert proof_note({"content": "deploy", "status": "pending", "waiting_on_deps": [2, 3], "level": LEVEL}) \
+        == "after #2, #3"
+    assert proof_note({"content": "deploy", "status": "pending", "waiting_on_deps": [2, 3],
+                       "waits_for": "owner go", "level": LEVEL}) == "waits for: owner go"
+    assert proof_note({"content": "deploy", "status": "pending", "waiting_on_deps": [2, 3],
+                       "answered": "ship it", "level": LEVEL}) == "answered: ship it"
+    assert proof_note({"content": "deploy", "status": "completed", "waiting_on_deps": [2, 3]}) == ""
+    assert proof_note({"content": "deploy", "status": "pending", "waiting_on_deps": []}) == ""
+    assert proof_note({"content": "deploy", "status": "pending", "depends_on": [2]}) == ""
+    out = _text(todo_fragments([{"content": "deploy", "status": "pending", "waiting_on_deps": [2, 3]}]))
+    assert "deploy · after #2, #3" in out
