@@ -10,12 +10,14 @@ from webbee import proofs as _proofs
 from webbee.http import make_client
 from webbee.consent import _retire, race_consent
 from webbee.frames import (
+    DECISION_TYPES,
     _MARATHON_FACT_TYPES,
     _first_time,
     _is_foreign_frame,
     _origin_tag,
     _progress_text,
     _summary,
+    decision_note,
     handle_action_frame,
     handle_step_finished,
     handle_step_started,
@@ -1132,6 +1134,11 @@ class AgentSession:
 
                 elif ftype == "panel_release_required":
                     sink.panel_release(frame.get("panel_url", ""), frame.get("summary", ""))
+
+                elif ftype in DECISION_TYPES:   # Decision v1: shown only; the person decides on a device / panel
+                    _note = decision_note(frame)
+                    if _note:
+                        sink.progress(_note)
 
                 elif ftype == "action":  # R2 — ext-tool call (server-side) surfaced in the feed
                     handle_action_frame(frame, sink, started, finished, self.steps, fetch=_step_record)

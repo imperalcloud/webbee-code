@@ -312,6 +312,27 @@ def _is_foreign_frame(frame: dict, own_task_id: str) -> bool:
         frame.get("origin") or frame.get("type") in _FOREIGN_ACTIONABLE_TYPES))
 
 
+DECISION_TYPES = ("decision.pending", "decision.resolved")
+
+
+def decision_note(frame: dict, *, lang: str | None = None) -> str:
+    """One display line for a Decision v1 event (a request waiting for the person, or its outcome). The terminal
+    only SHOWS it: approving a code-gated, level >= 2 or money request needs the person's device (passkey / Face ID)
+    or the panel, which a terminal token cannot prove -- so there is no decide action here."""
+    from webbee import i18n
+
+    ftype = frame.get("type", "")
+    if ftype not in DECISION_TYPES:
+        return ""
+    title = " ".join(str(frame.get("title") or frame.get("tool") or frame.get("kind") or "").split())[:160]
+    if not title:
+        title = "?"
+    if ftype == "decision.pending":
+        return i18n.t("decision_pending", lang=lang, title=title)
+    status = " ".join(str(frame.get("status") or "").split())[:20] or "?"
+    return i18n.t("decision_resolved", lang=lang, title=title, status=status)
+
+
 def _origin_tag(frame: dict) -> str:
     """Display prefix for an OWN-turn frame steered from another surface.
     Live steer topology: a Telegram/panel-steered turn keeps the terminal's
@@ -345,6 +366,8 @@ def _foreign_note(frame: dict) -> str:
     if ftype == "panel_release_required":
         summary = str(frame.get("summary", "") or "").strip()
         return summary or "payment approval required in the panel"
+    if ftype in DECISION_TYPES:
+        return decision_note(frame)
     return ""
 
 
