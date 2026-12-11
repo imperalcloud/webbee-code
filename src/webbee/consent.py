@@ -16,14 +16,33 @@ from webbee.frames import _is_foreign_frame, render_foreign_frame
 READ_VERBS = frozenset({"intel_sync_remote", "intel_sync_local"})
 
 
+def needs_human(frame: dict) -> bool:
+    """True when a confirm_request must be answered by the person even in autopilot (the same rule as the
+    desktop's confirm_needs_human): a strict proof mode, an explicit force_prompt / requires_human flag, a
+    CONFIRM code, or a gate level of 2 and above. Autopilot approves only what the kernel left to it."""
+    if str(frame.get("proof_mode") or "").strip().lower() == "strict":
+        return True
+    if frame.get("force_prompt") is True or frame.get("requires_human") is True:
+        return True
+    if str(frame.get("confirm_code") or "").strip():
+        return True
+    try:
+        return int(frame.get("level") or 0) >= 2
+    except (TypeError, ValueError):
+        return True                    # an unreadable level is not a licence to skip the person
+
+
 async def handle_confirm_request(frame: dict, mode: str, ask_consent) -> dict:
     """ICNLI consent path. The client does NOT interpret consent words — it
     relays the user's RAW reply; the kernel brain interprets intent
-    (safe-by-default). autopilot/plan are explicit and never prompt.
+    (safe-by-default). plan never prompts; autopilot never prompts unless the
+    request needs the person (needs_human).
     `ask_consent(app_id, tool, args)` is an async coroutine returning the raw
     reply (resolved through the pinned dock, or a sync fallback reader)."""
     req_id = frame["req_id"]
-    if mode == "autopilot" or (not frame.get("app_id") and frame.get("tool") in READ_VERBS):
+    if not frame.get("app_id") and frame.get("tool") in READ_VERBS:
+        return {"req_id": req_id, "result": {"approved": True}}
+    if mode == "autopilot" and not needs_human(frame):
         return {"req_id": req_id, "result": {"approved": True}}
     if mode == "plan":
         return {"req_id": req_id, "result": {"approved": False, "reason": "plan_mode"}}
