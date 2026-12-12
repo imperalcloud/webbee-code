@@ -1195,6 +1195,12 @@ class AgentSession:
                         int(frame.get("tokens", 0) or 0),
                         int(frame.get("credits", 0) or 0),
                     )
+                    # billing spec K.3: the charged turn's split rides the same frame (kernel I.3); a sink
+                    # without the hook (a minimal one) keeps the two totals only
+                    _split_keys = ("fresh_in", "cache_read", "cache_write", "out", "service_credits")
+                    _bd_hook = getattr(sink, "usage_breakdown", None)
+                    if _bd_hook is not None and frame.get("charged") and any(k in frame for k in _split_keys[:4]):
+                        _bd_hook({k: int(frame.get(k, 0) or 0) for k in _split_keys})
 
                 elif ftype in ("task_queued", "task_dequeued"):
                     # Full-queue-layer K1: a follow-up queued into the RUNNING

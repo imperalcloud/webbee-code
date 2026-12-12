@@ -631,6 +631,7 @@ class RichSink:
         self._pending = ("", "")
         self.tokens = 0        # per-turn live counters (usage frames are per-turn cumulative)
         self.credits = 0
+        self._breakdown: dict = {}   # the charged turn's split (billing spec K.3), when the kernel sends it
         self._busy = True
         self._reconnecting = 0
         self._reconnect_since = None
@@ -764,6 +765,16 @@ class RichSink:
         tok_str = i18n.t("footer_tokens", lang=lang, tokens=_fmt_tokens(self.tokens))
         cr_val = format_credits(self.credits)
         cr_str = i18n.t("footer_credits", lang=lang, credits=cr_val) if cr_val else ""
+        # billing spec K.3: the charged turn's own numbers -- fresh input, cache read, cache write, output -- and
+        # the service part (judges, checks, memory) apart; the narrow footer keeps the one token count
+        _b = getattr(self, "_breakdown", None) or {}
+        tok_wide = (i18n.t("footer_breakdown", lang=lang, fresh=_fmt_tokens(int(_b.get("fresh_in") or 0)),
+                           cache=_fmt_tokens(int(_b.get("cache_read") or 0)),
+                           write=_fmt_tokens(int(_b.get("cache_write") or 0)),
+                           out=_fmt_tokens(int(_b.get("out") or 0))) if _b else tok_str)
+        _svc = format_credits(int(_b.get("service_credits") or 0)) if _b else ""
+        if cr_str and _svc:
+            cr_str = cr_str + " · " + i18n.t("footer_service", lang=lang, credits=_svc)
         sess_str = (
             i18n.t("footer_session", lang=lang, tokens=_fmt_tokens(self.session_tokens))
             if self.session_tokens > 0
@@ -772,10 +783,10 @@ class RichSink:
 
         if _first_s is not None:
             first_str = i18n.fmt_elapsed(_first_s, lang=lang)
-            wide_parts = [i18n.t("footer_first_words", lang=lang, first=first_str), elapsed_str, actions_wide, tok_str]
+            wide_parts = [i18n.t("footer_first_words", lang=lang, first=first_str), elapsed_str, actions_wide, tok_wide]
             narrow_parts = [f"{first_str}/{elapsed_str}", actions_narrow, tok_str]
         else:
-            wide_parts = [elapsed_str, actions_wide, tok_str]
+            wide_parts = [elapsed_str, actions_wide, tok_wide]
             narrow_parts = [elapsed_str, actions_narrow, tok_str]
         if cr_str:
             wide_parts.append(cr_str)
@@ -1838,6 +1849,11 @@ class RichSink:
         self.tokens = tokens
         self.credits = credits
         self._nudge()
+
+    def usage_breakdown(self, b: dict) -> None:
+        """Billing spec K.3: the charged turn's split, sent by the kernel with the usage frame (fresh_in,
+        cache_read, cache_write, out, service_credits). The footer shows it; older kernels send none."""
+        self._breakdown = dict(b or {})
 
     # ---- dock bridge (read by tui.run_session's toolbar + Enter binding) ---
     def status(self) -> dict:

@@ -1290,6 +1290,7 @@ def test_final_block_kinds_guard_every_renderer_and_zero_panel():
         "clear_answer_delta",
         "tool_output",  # updates only live _current status line; never prints to transcript
         "usage",
+        "usage_breakdown",  # stores the charged turn's split; end_turn prints it in the footer
         "status",
         "is_busy",
         "consent_pending",

@@ -1284,3 +1284,23 @@ def test_a_call_says_what_it_is_about_and_a_page_of_an_output_says_which_part():
     s = _sink()
     s.tool_start("vault_log_read", {"ref": ref, "offset": 6000})
     assert s._pending == ("vault_log_read", "call_42.log from char 6000")
+
+
+def _wide_sink():
+    return RichSink(console=Console(record=True, width=200, force_terminal=False),
+                    live_enabled=False, input_fn=lambda p: "", clock=lambda: 0.0)
+
+
+def test_footer_shows_the_charged_split_and_the_service_part():
+    """Billing spec K.3 (2026-12-12): after a charged turn the footer says in / cache / write / out and the
+    service credits apart; a turn with no split keeps the one token count."""
+    s = _wide_sink()
+    s.begin_turn(); s.usage(15200, 214)
+    s.usage_breakdown({"fresh_in": 3100, "cache_read": 12000, "cache_write": 0, "out": 100, "service_credits": 71})
+    s.end_turn("done")
+    out = s.console.export_text()
+    assert "in 3.1k" in out and "cache 12k" in out and "write 0" in out and "out 100" in out, out
+    assert "service 71.00 cr" in out          # format_credits, as the turn total itself
+    s.begin_turn(); s.usage(500, 3); s.end_turn("next")          # the split does not leak into the next turn
+    last = s.console.export_text().strip().splitlines()[-1]
+    assert "cache" not in last and "service" not in last
