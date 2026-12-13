@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.48
+
+* Autopilot no longer approves a confirmation that needs the person. A request carrying a confirm code, a risk level of 2 or more, `requires_human`, `force_prompt` or a strict proof mode is asked of the person even in autopilot; everything the kernel left to autopilot is still approved without asking.
+* A request waiting for the person is shown in the session, read-only, so it is visible before it is answered.
+* The answer's footer shows the turn as charged: fresh input, cache read, cache write and output, the credits, and the service credits apart.
+
 ## 0.7.47
 
 * Account isolation for local sessions and caches. Restored tabs (`tab_store`), remembered modes (`mode_store`), and synced code-index keys (`intel/service`) are now scoped by `imperal_id`; foreign or legacy account-blind entries are dropped, signing out or switching accounts clears in-memory identity and caches, and closed tabs without a saved draft are no longer resurrected on restart.
