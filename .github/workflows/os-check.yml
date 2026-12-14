@@ -27,8 +27,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macOS by its own label: `macos-latest` waited for a machine that never came, three releases in a row (12-14)
-        os: [windows-latest, macos-14, ubuntu-latest]
+        # macOS by its own supported label (12-14): `macos-latest` (macOS 26) waited for a machine that never came three
+        # releases in a row, and `macos-14` is retired ("configuration not supported"); macos-15 is arm64 and supported
+        os: [windows-latest, macos-15, ubuntu-latest]
         python: ["3.11", "3.12"]
     runs-on: ${{ matrix.os }}
     env:

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.7.55
+
+* The release check runs macOS on `macos-15` (arm64): `macos-14` is retired on GitHub and `macos-latest` got no machine. Carries 0.7.54, 0.7.53 (Trusted Publishing with attestations) and 0.7.52 (`plan_safe`).
+
 ## 0.7.54
 
 * The release check runs macOS on its own label (`macos-14`): `macos-latest` waited for a machine that never came, and the release never reached PyPI. Carries 0.7.53 (Trusted Publishing with attestations) and 0.7.52 (`plan_safe`).
