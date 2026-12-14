@@ -76,6 +76,13 @@ def build_coding_context(workspace_root: str, intel=None) -> dict:
             d["client_tz_label"] = _tzname
     except Exception:
         pass
+    # owner 2026-12-14: the local tools this client runs -- the kernel ships the model only these (and its own); the
+    # one contract says which (imperal_sdk.tool_contract: executed_by "client" in the "webbee" shell)
+    try:
+        from imperal_sdk.tool_contract import shell_tools
+        d["client_tools"] = sorted(t.name for t in shell_tools("webbee") if t.executed_by == "client")
+    except Exception:
+        pass
     # owner 2026-12-14: the repositories and their worktrees (copies on other branches, .scratch lanes) -- so the
     # agent always sees where the working repository is; git on this machine is the only one that knows
     try:

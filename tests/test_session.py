@@ -53,8 +53,9 @@ def test_build_coding_context_shape(tmp_path):
     ctx = build_coding_context(str(tmp_path))
     # I-CODING-TIME-CONTRACT: client_now/client_tz_label ride every snapshot
     # (best-effort -- a clock-read failure would simply omit them).
+    # owner 2026-12-14: client_tools rides every snapshot (the local tools this client runs)
     assert set(ctx) == {"cwd", "git", "tree", "repo_key", "repo_root",
-                        "client_now", "client_tz_label", "client_os"}
+                        "client_now", "client_tz_label", "client_os", "client_tools"}
     assert "a.txt" in ctx["tree"]
 
 
