@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.7.49
+
+* The agent sees where the working repository is. Every turn now carries the map of the working folder's repositories and their git worktrees -- each main checkout with its branch, each copy (a `.scratch` lane, a branch tested apart from main) as a copy of its repository on its branch -- read with `git worktree list` on this machine. The kernel shows it to the model as one line, so a file and its copy in a worktree are one file on two branches, never "two objects", and the agent says plainly which checkout and branch it changes.
+
 ## 0.7.48
 
 * Autopilot no longer approves a confirmation that needs the person. A request carrying a confirm code, a risk level of 2 or more, `requires_human`, `force_prompt` or a strict proof mode is asked of the person even in autopilot; everything the kernel left to autopilot is still approved without asking.
