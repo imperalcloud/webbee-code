@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.7.50
+
+* Every turn names the local tools this terminal runs (`coding_context.client_tools`, from the one tool contract). The kernel ships the model only the local tools a client names and the ones it answers itself, so no client is ever asked for a tool it cannot run (live: the desktop agent was asked for `read_symbol`).
+
 ## 0.7.49
 
 * The agent sees where the working repository is. Every turn now carries the map of the working folder's repositories and their git worktrees -- each main checkout with its branch, each copy (a `.scratch` lane, a branch tested apart from main) as a copy of its repository on its branch -- read with `git worktree list` on this machine. The kernel shows it to the model as one line, so a file and its copy in a worktree are one file on two branches, never "two objects", and the agent says plainly which checkout and branch it changes.
