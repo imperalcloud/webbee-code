@@ -326,21 +326,22 @@ wheels = [
 
 [[package]]
 name = "imperal-mcp"
-version = "0.9.30"
+version = "0.9.33"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "httpx" },
     { name = "imperal-sdk" },
     { name = "mcp" },
+    { name = "segno" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/94/db/a54143b597b41658bcc2656b45bb2f547dbbc5bd887afd1ff95c9e808d56/imperal_mcp-0.9.30.tar.gz", hash = "sha256:3d147a7169d1f605a8903aa40461db0ad735280ee56fd2e18eae850f932b4fb4", size = 270301, upload-time = "2026-12-05T18:24:40.611Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/f6/c4/c6e8cec1b6cd0c537c046cd13cb9019d8dc87c1939b5cd811b6eca7a0409/imperal_mcp-0.9.33.tar.gz", hash = "sha256:cd50578f0ac5d6d90c32a23017ac0170d164d56d444f03c830e368892d742029", size = 273486, upload-time = "2026-12-13T20:59:19.997Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/6d/fa/f51c1f76498fd9aad8ee3327d859cb403b5dacb95353b42255f84f0e3dec/imperal_mcp-0.9.30-py3-none-any.whl", hash = "sha256:ccbbc515ce47ca147ca77369cdea36e9d6c5a8b5c49f2fac0fea8e22d72436b0", size = 151366, upload-time = "2026-12-05T18:24:39.568Z" },
+    { url = "https://files.pythonhosted.org/packages/78/59/f47be95ae18183a0fec630c456161e0ce3303b09708e29570702ad0cf153/imperal_mcp-0.9.33-py3-none-any.whl", hash = "sha256:0cc959f431960ac0d5496cc7bf9bbe8c667ed849b1e80ec5531e4f4573601ece", size = 152442, upload-time = "2026-12-13T20:59:18.785Z" },
 ]
 
 [[package]]
 name = "imperal-sdk"
-version = "6.18.1"
+version = "6.18.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "click" },
@@ -348,9 +349,9 @@ dependencies = [
     { name = "pydantic" },
     { name = "pyjwt", extra = ["crypto"] },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/63/66/cfd3feb4a8395610fbf5a3a95ee666ee8fcc3583c864db6047193ef63867/imperal_sdk-6.18.1.tar.gz", hash = "sha256:70bc3097679b463ab246648e49d56bc7eccf677cfe0a763dd1c85b61b1cd5a7c", size = 1055426, upload-time = "2026-12-05T02:10:06.804Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/a7/5e/05a778ec559295780b5d2d9ace346d799dc9450f10dae56f0e92697c3199/imperal_sdk-6.18.3.tar.gz", hash = "sha256:144f315b2a0c6ead9517b03945a3fb8f885db0338f96f22c7ca94bea5a7f7f2c", size = 1063507, upload-time = "2026-12-12T02:35:15.831Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/a8/22/cedac990e5477c53beb033802de0d5a38b0cffadba28a883d45888db8317/imperal_sdk-6.18.1-py3-none-any.whl", hash = "sha256:44e305dc31e3ea83dc36b8b2d9dc370a3cdcdccbab473813e166cb2947e7459a", size = 529337, upload-time = "2026-12-05T02:10:04.862Z" },
+    { url = "https://files.pythonhosted.org/packages/7a/12/e9732edbb74c0111b9c4fb1db44095b937914ceb1d3f8c64b3c8ce47a5c1/imperal_sdk-6.18.3-py3-none-any.whl", hash = "sha256:abca5baddc0eb3fb7f0000e77b7822018549c1969eee89ea05cc676b7e181ab4", size = 534984, upload-time = "2026-12-12T02:35:14.072Z" },
 ]
 
 [package.optional-dependencies]
@@ -1290,6 +1291,15 @@ wheels = [
 ]
 
 [[package]]
+name = "segno"
+version = "1.6.6"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/1c/2e/b396f750c53f570055bf5a9fc1ace09bed2dff013c73b7afec5702a581ba/segno-1.6.6.tar.gz", hash = "sha256:e60933afc4b52137d323a4434c8340e0ce1e58cec71439e46680d4db188f11b3", size = 1628586, upload-time = "2025-03-12T22:12:53.324Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/d6/02/12c73fd423eb9577b97fc1924966b929eff7074ae6b2e15dd3d30cb9e4ae/segno-1.6.6-py3-none-any.whl", hash = "sha256:28c7d081ed0cf935e0411293a465efd4d500704072cdb039778a2ab8736190c7", size = 76503, upload-time = "2025-03-12T22:12:48.106Z" },
+]
+
+[[package]]
 name = "sse-starlette"
 version = "3.5.1"
 source = { registry = "https://pypi.org/simple" }
@@ -1700,7 +1710,7 @@ wheels = [
 
 [[package]]
 name = "webbee"
-version = "0.7.46"
+version = "0.7.51"
 source = { editable = "." }
 dependencies = [
     { name = "asyncssh", marker = "python_full_version >= '3.10'" },
@@ -1726,8 +1736,8 @@ requires-dist = [
     { name = "asyncssh", marker = "python_full_version >= '3.10'", specifier = ">=2.14" },
     { name = "httpx", marker = "python_full_version >= '3.10'", specifier = ">=0.27" },
     { name = "httpx-sse", marker = "python_full_version >= '3.10'", specifier = ">=0.4" },
-    { name = "imperal-mcp", marker = "python_full_version >= '3.10'", specifier = ">=0.9.30" },
-    { name = "imperal-sdk", extras = ["universal-index"], marker = "python_full_version >= '3.10'", specifier = ">=6.17.1" },
+    { name = "imperal-mcp", marker = "python_full_version >= '3.10'", specifier = ">=0.9.33" },
+    { name = "imperal-sdk", extras = ["universal-index"], marker = "python_full_version >= '3.10'", specifier = ">=6.18.2" },
     { name = "pillow", marker = "python_full_version >= '3.10'", specifier = ">=10" },
     { name = "prompt-toolkit", marker = "python_full_version >= '3.10'", specifier = ">=3" },
     { name = "rich", marker = "python_full_version >= '3.10'", specifier = ">=13.7" },
