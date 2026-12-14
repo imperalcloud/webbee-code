@@ -1,10 +1,9 @@
 name: publish
 
-# Publish to PyPI on a version tag (e.g. `v0.1.0`), matching the Imperal
-# convention (imperal-mcp). Auth uses the account API token stored as the
-# GitHub Actions secret `PYPI_API_TOKEN` — add it to this repo, or set an
-# `imperalcloud` org-level secret so every package inherits it. The token is
-# NEVER stored in the repo/files; only in the encrypted Actions secret.
+# Publish to PyPI on a version tag (e.g. `v0.1.0`) by Trusted Publishing: no API token anywhere - PyPI trusts this
+# repository's publish.yml through GitHub's OIDC identity, and every file gets a PEP 740 attestation naming this
+# repository and workflow. Webbee Desktop installs only a wheel whose attestation says so (owner 12-14, security review:
+# an unverified latest from the index ran on every desktop with the person's access).
 
 on:
   push:
@@ -22,6 +21,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write   # create the GitHub Release for the tag
+      id-token: write   # Trusted Publishing: PyPI takes this workflow's identity, and the files get attestations
     steps:
       - uses: actions/checkout@v4
         with:
@@ -36,7 +36,7 @@ jobs:
       - name: Publish to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
-          password: ${{ secrets.PYPI_API_TOKEN }}
+          attestations: true
       # The `stable` branch is what every install from git names (webbee autoupdate, `pipx reinstall`, `uv tool
       # upgrade`): moved here to the release just published -- only forward, a re-run of an older tag leaves it.
       - name: Move the stable branch to this release

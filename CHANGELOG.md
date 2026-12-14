@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.7.53
+
+* Published by Trusted Publishing: no API token; every file on PyPI carries a PEP 740 attestation naming this repository and its publish workflow, so a client (Webbee Desktop) installs only a wheel proven to come from here. Also carries 0.7.52 (`plan_safe` in `webbee tools-serve`).
+
 ## 0.7.52
 
 * `webbee tools-serve` also says which tools plan mode may run (`plan_safe`, the terminal's own read-only allowlist), so a client keeps plan mode closed: a tool that is not a read - a rollback included - is never run in plan mode.
