@@ -24,6 +24,8 @@ def test_ready_line_names_the_tools_then_each_request_gets_its_answer(tmp_path):
     assert code == 0
     assert out[0]["ready"] is True and "read_file" in out[0]["tools"]
     assert "write_file" in out[0]["writes"] and "read_file" not in out[0]["writes"]
+    assert "read_file" in out[0]["plan_safe"] and "checkpoint_rollback" not in out[0]["plan_safe"]
+    assert "write_file" not in out[0]["plan_safe"] and "bash" not in out[0]["plan_safe"]
     by_id = {o["id"]: o["result"] for o in out[1:]}
     assert by_id["r1"]["ok"] is True and "two" in str(by_id["r1"]["content"])
     assert by_id["r2"]["ok"] is True and (tmp_path / "b.txt").read_text(encoding="utf-8") == "new\n"

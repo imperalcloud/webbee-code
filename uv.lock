@@ -1710,7 +1710,7 @@ wheels = [
 
 [[package]]
 name = "webbee"
-version = "0.7.51"
+version = "0.7.52"
 source = { editable = "." }
 dependencies = [
     { name = "asyncssh", marker = "python_full_version >= '3.10'" },

@@ -144,8 +144,11 @@ def serve(root: str, stdin=None, stdout=None, executor=None) -> int:
         return 1
     names = tool_names()
     # which of them change files or run commands - the terminal's own list (plan mode refuses these)
-    from webbee.tools import _WRITE_TIER
-    say({"ready": True, "version": __version__, "tools": names, "writes": sorted(t for t in names if t in _WRITE_TIER)})
+    # which change files or run commands, and which plan mode may run - the terminal's own lists; plan mode runs
+    # only `plan_safe` (an allowlist: a tool added later is refused there until it is a read)
+    from webbee.tools import _WRITE_TIER, PLAN_SAFE_TOOLS
+    say({"ready": True, "version": __version__, "tools": names,
+         "writes": sorted(t for t in names if t in _WRITE_TIER), "plan_safe": sorted(PLAN_SAFE_TOOLS)})
 
     serial = threading.Lock()
     pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="webbee-tool")

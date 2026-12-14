@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.7.52
+
+* `webbee tools-serve` also says which tools plan mode may run (`plan_safe`, the terminal's own read-only allowlist), so a client keeps plan mode closed: a tool that is not a read - a rollback included - is never run in plan mode.
+
 ## 0.7.51
 
 * `webbee tools-serve`: this terminal's own tool executor for another client on the same computer (Webbee Desktop). The desktop starts it in the agent's folder and hands it every tool the cloud asks for, as JSON lines; the answers are the terminal's, and a tool added here is in the desktop at once. It runs the code index and graph, the time machine, page inspection, web search and reading and images like the terminal; a command that outlasts its wait becomes a job of the session, and the waited commands can be sent to the background - with the terminal session's own code. It says which tools change files and the path a write touched.
