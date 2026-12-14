@@ -27,15 +27,19 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macOS by its own supported label (12-14): `macos-latest` (macOS 26) waited for a machine that never came three
-        # releases in a row, and `macos-14` is retired ("configuration not supported"); macos-15 is arm64 and supported
+        # macOS on its supported arm64 label (macos-14 is retired). Its second check runs in `check-macos-second`
+        # below, after these: this account waits ~10 minutes for one macOS machine and a job without a machine for 15
+        # minutes is dropped - two macOS checks at once lost the second every time (12-14)
         os: [windows-latest, macos-15, ubuntu-latest]
         python: ["3.11", "3.12"]
+        exclude:
+          - os: macos-15
+            python: "3.12"
     runs-on: ${{ matrix.os }}
     env:
       WEBBEE_NO_AUTOUPDATE: "1"
       PYTHONUTF8: "1"
-    steps:
+    steps: &check_steps
       - uses: actions/checkout@v4
         with:
           repository: imperalcloud/webbee-code
@@ -108,3 +112,16 @@ jobs:
           v=$(python -c "import webbee; print(webbee.__version__)")
           "$webbee_bin/webbee" --version | tee v.txt
           grep -q "webbee $v" v.txt
+
+  # the second macOS check: the same steps, created only when the others are done, so a machine is free for it
+  check-macos-second:
+    needs: check
+    strategy:
+      matrix:
+        os: [macos-15]
+        python: ["3.12"]
+    runs-on: ${{ matrix.os }}
+    env:
+      WEBBEE_NO_AUTOUPDATE: "1"
+      PYTHONUTF8: "1"
+    steps: *check_steps
