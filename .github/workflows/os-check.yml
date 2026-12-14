@@ -27,7 +27,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest, ubuntu-latest]
+        # macOS by its own label: `macos-latest` waited for a machine that never came, three releases in a row (12-14)
+        os: [windows-latest, macos-14, ubuntu-latest]
         python: ["3.11", "3.12"]
     runs-on: ${{ matrix.os }}
     env:

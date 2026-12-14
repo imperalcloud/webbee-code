@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.7.54
+
+* The release check runs macOS on its own label (`macos-14`): `macos-latest` waited for a machine that never came, and the release never reached PyPI. Carries 0.7.53 (Trusted Publishing with attestations) and 0.7.52 (`plan_safe`).
+
 ## 0.7.53
 
 * Published by Trusted Publishing: no API token; every file on PyPI carries a PEP 740 attestation naming this repository and its publish workflow, so a client (Webbee Desktop) installs only a wheel proven to come from here. Also carries 0.7.52 (`plan_safe` in `webbee tools-serve`).
