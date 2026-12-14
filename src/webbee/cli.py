@@ -24,6 +24,9 @@ def build_parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="cmd")
     sub.add_parser("login", help="Log in to your Imperal account in the browser")
     sub.add_parser("logout", help="Log out and remove local credentials")
+    serve = sub.add_parser("tools-serve", help="Run this terminal's tools for another client on this computer "
+                                               "(Webbee Desktop): JSON lines on stdin/stdout")
+    serve.add_argument("--root", default=None, help="the agent's folder (default: here)")
     return p
 
 
@@ -79,6 +82,10 @@ def main(argv=None) -> None:
         except Exception as e:
             print(f"Login failed: {e}")
         return
+    if args.cmd == "tools-serve":
+        # one executor for the terminal and the desktop (owner 12-14): the same tools, the same answers
+        from webbee.tools_serve import serve
+        raise SystemExit(serve(args.root or os.getcwd()))
     if args.cmd == "logout":
         from imperal_mcp import auth
         asyncio.run(auth.logout(cfg))
