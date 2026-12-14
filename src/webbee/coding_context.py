@@ -76,6 +76,15 @@ def build_coding_context(workspace_root: str, intel=None) -> dict:
             d["client_tz_label"] = _tzname
     except Exception:
         pass
+    # owner 2026-12-14: the repositories and their worktrees (copies on other branches, .scratch lanes) -- so the
+    # agent always sees where the working repository is; git on this machine is the only one that knows
+    try:
+        from webbee.repo_map import repo_map
+        checkouts = repo_map(cwd)
+        if checkouts:
+            d["checkouts"] = checkouts     # not "repos": the kernel reads that key as a folder's repository names
+    except Exception:
+        pass
     if intel is not None and getattr(intel, "ready", False):
         try:
             d["repo_profile"] = intel.repo_profile()
