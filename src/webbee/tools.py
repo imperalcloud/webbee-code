@@ -479,7 +479,15 @@ class LocalToolExecutor:
             fn = getattr(self, f"_t_{tool}", None)
             if fn is None:
                 return {"ok": False, "content": f"unknown tool: {tool}"}
+            # one rule for a local call's facts (owner 12-15, imperal_mcp.call_facts -- the same the shells' hooks use):
+            # the call's own time, and whether a write created its file; the terminal and the desktop forward them
+            from imperal_mcp import call_facts
+            _wp = call_facts.write_path(tool, args, self.root)
+            _started = call_facts.start(_wp)
             res = fn(args)
+            if isinstance(res, dict):
+                for _k, _v in call_facts.finish(_started, wrote=_wp is not None).items():
+                    res.setdefault(_k, _v)
             if _auto_off and isinstance(res, dict):
                 res["auto_checkpoint"] = _auto_off
             if _snapshot is not None and isinstance(res, dict):
