@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.7.54
+
+* Every call the executor runs carries its own facts by the same rule the shells' hooks use (`imperal_mcp.call_facts`): how long it took (`duration_ms`) and, for a write, whether it created the file (`created`). Needs imperal-mcp 0.9.34.
+
 ## 0.7.53
 
 * Published by Trusted Publishing: no API token; every file on PyPI carries a PEP 740 attestation naming this repository and its publish workflow, so Webbee Desktop installs only a wheel proven to come from here.
