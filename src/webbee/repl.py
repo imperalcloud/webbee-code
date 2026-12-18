@@ -1381,14 +1381,22 @@ async def run_repl(cfg, mode: str = "default", *, once: bool = False, sink=None,
                 # live 2026-11-14 (Windows): an error inside the sign-in -- a reset connection on the e-mail lookup
                 # after the tokens were already saved -- escaped as an unhandled loop exception ("Press ENTER"), the
                 # dock still said signed out, and only a restart showed the user signed in
+                # live 2026-12-18: an expired code with OLD credentials on disk said "Signed in as (signed in)." --
+                # only credentials THIS attempt wrote count as a sign-in
+                _load = getattr(auth, "load_creds", None)
+                _creds_before = _load() if _load else None
                 try:
                     email = await login_device_flow(
                         cfg, auth, _sink if _sink is not None else _SaySink(slot))
                 except Exception as e:
-                    if not (getattr(auth, "load_creds", None) and auth.load_creds()):
-                        _say(slot, f"Sign-in failed: {type(e).__name__}: {e} -- run /login again.")
+                    _creds_after = _load() if _load else None
+                    if not _creds_after or _creds_after == _creds_before:
+                        _say(slot, f"Sign-in failed: {type(e).__name__}: {e} -- run /login again "
+                                   "and approve the code at the link within 10 minutes.")
                         return "continue"
-                    email = "(signed in)"          # the tokens are saved: only what came after them failed
+                    email = ""                     # the tokens are saved: only what came after them failed
+                if email == "(unknown)":
+                    email = ""
                 state["logged_in"] = True
                 try:
                     _new_acct = await account_fetcher(cfg, token_provider)
@@ -1404,7 +1412,7 @@ async def run_repl(cfg, mode: str = "default", *, once: bool = False, sink=None,
                     _intel = _resources_for(getattr(_s, "workspace", "")).get("intel")
                     if _intel is not None:
                         _intel.imperal_id = state["imperal_id"]
-                _say(slot, f"Signed in as {email}.")
+                _say(slot, f"Signed in as {email}." if email else "Signed in.")
                 # what boot filled while signed out (Home's account, wallet, sessions) is filled again now, not after
                 # its 5-minute staleness
                 if slots.slots and getattr(slots.slots[0], "kind", "") == "home":

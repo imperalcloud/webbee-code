@@ -3051,18 +3051,34 @@ def test_boot_workspace_runs_intel_shadow_and_git_branch_concurrently(monkeypatc
 
 class _FailingLoginAuth(FakeAuth):
     """The sign-in breaks after (or before) the tokens reach the disk (live 2026-11-14, Windows)."""
-    def __init__(self, saved):
+    def __init__(self, saved, old=None, error=None):
         super().__init__(logged_in=False)
         self._saved = saved
+        self._creds = old
+        self._error = error or ConnectionResetError(
+            10054, "An existing connection was forcibly closed by the remote host")
     async def login_device(self, cfg, *, on_prompt=None, open_browser=True):
-        raise ConnectionResetError(10054, "An existing connection was forcibly closed by the remote host")
+        if self._saved:
+            self._creds = {"refresh_token": "new"}
+        raise self._error
     def load_creds(self):
-        return {"refresh_token": "r"} if self._saved else None
+        return self._creds
 
 
 def test_a_sign_in_whose_tokens_were_saved_is_signed_in_even_if_a_later_call_broke():
     sink, agent = _run(read_line=_lines("/login", "/exit"), auth=_FailingLoginAuth(saved=True))
-    assert any("Signed in as (signed in)" in n for n in sink.notes)
+    assert any(n.strip() == "Signed in." for n in sink.notes)
+    assert not any("(signed in)" in n for n in sink.notes)
+
+
+def test_an_expired_sign_in_with_old_credentials_on_disk_says_it_failed():
+    """Live 2026-12-18: the code was not approved in time, old credentials were on disk, and webbee said
+    "Signed in as (signed in)." -- only credentials this attempt wrote are a sign-in."""
+    auth = _FailingLoginAuth(saved=False, old={"refresh_token": "old"},
+                             error=RuntimeError("login expired - re-run the command to try again."))
+    sink, agent = _run(read_line=_lines("/login", "/exit"), auth=auth)
+    assert any("Sign-in failed" in n and "login expired" in n and "/login again" in n for n in sink.notes)
+    assert not any("Signed in" in n for n in sink.notes)
 
 
 def test_a_failed_sign_in_is_said_never_an_unhandled_loop_exception():
