@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.7.55
+
+* `/login` says "Signed in" only when this attempt saved new credentials. Before, a code not approved in time with old credentials on disk said "Signed in as (signed in)." and nothing worked; now it says the real reason (for example "login expired") and to approve the code at the link within 10 minutes. A sign-in whose e-mail lookup failed says just "Signed in."
+
 ## 0.7.54
 
 * Every call the executor runs carries its own facts by the same rule the shells' hooks use (`imperal_mcp.call_facts`): how long it took (`duration_ms`) and, for a write, whether it created the file (`created`). Needs imperal-mcp 0.9.34.
