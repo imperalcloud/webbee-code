@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.56
+
+* Unified lightweight `coding_context`: `repo_profile` sent in `coding_context` now carries only compact metadata (`languages`, counts, `repos`, `git_ref`, `test_hint_files`, `top_symbols`, `code_map`, `indexed_at`, `freshness`, `content_digest`) without heavy `endpoints` and `schemas` arrays (the full profile remains available on demand via `repo_profile` / `contract_slice` and vault sync).
+* `webbee tools-serve` now advertises `"coding_context": true` and serves `{"coding_context": true}` over its JSONL RPC using the terminal's own `build_coding_context` + `detect_verify_cmd` and the runner's live code index, so Webbee Desktop shares the exact same context builder with zero logic duplication.
+
 ## 0.7.55
 
 * `/login` says "Signed in" only when this attempt saved new credentials. Before, a code not approved in time with old credentials on disk said "Signed in as (signed in)." and nothing worked; now it says the real reason (for example "login expired") and to approve the code at the link within 10 minutes. A sign-in whose e-mail lookup failed says just "Signed in."

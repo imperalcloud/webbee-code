@@ -5,9 +5,10 @@ for both - the desktop starts this process in the agent's folder and hands it ea
 answers are the terminal's, byte for byte, and a tool added here is in the desktop at once.
 
 The wire is JSON lines on stdin / stdout:
-  out, first:  {"ready": true, "version": "...", "tools": [names this executor runs]}
+  out, first:  {"ready": true, "version": "...", "tools": [names this executor runs], "coding_context": true}
   in:          {"id": "...", "tool": "read_file", "args": {...}, "token": "<optional fresh access token>"}
   out:         {"id": "...", "result": {...the tool's result, as the terminal posts it...}}
+  in:          {"id": "...", "coding_context": true} -> {"id", "result": {...canonical coding_context + verify_cmd...}}
   in:          {"cancel": true}  -> every running command is stopped (the person pressed Stop)
   in:          {"id": "...", "held": "<session id>"} -> {"id", "result": [{"command", "started"}]}: the commands waited for
   in:          {"id": "...", "background": "<session id>"} -> {"id", "result": [lines]}: they go to the background
@@ -148,7 +149,9 @@ def serve(root: str, stdin=None, stdout=None, executor=None) -> int:
     # only `plan_safe` (an allowlist: a tool added later is refused there until it is a read)
     from webbee.tools import _WRITE_TIER, PLAN_SAFE_TOOLS
     say({"ready": True, "version": __version__, "tools": names,
-         "writes": sorted(t for t in names if t in _WRITE_TIER), "plan_safe": sorted(PLAN_SAFE_TOOLS)})
+         "writes": sorted(t for t in names if t in _WRITE_TIER),
+         "plan_safe": sorted(PLAN_SAFE_TOOLS),
+         "coding_context": True})
 
     serial = threading.Lock()
     pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="webbee-tool")
@@ -189,6 +192,9 @@ def serve(root: str, stdin=None, stdout=None, executor=None) -> int:
         jobs = getattr(ex, "_serve_jobs", None)
         if jobs is not None and req.get("session_id"):
             jobs.session_id = str(req.get("session_id"))
+        if req.get("coding_context") is not None:
+            pool.submit(_coding_context_op, req, ex, say)
+            continue
         if req.get("held") is not None or req.get("background") is not None:
             pool.submit(_jobs_op, req, ex, jobs, say)
             continue
@@ -202,6 +208,22 @@ def serve(root: str, stdin=None, stdout=None, executor=None) -> int:
             pool.submit(handle, req)
     pool.shutdown(wait=True)
     return 0
+
+
+def _coding_context_op(req: dict, ex, say) -> None:
+    """Build the canonical lightweight coding_context (+ verify_cmd) for another client
+    (Webbee Desktop) using the terminal's own build_coding_context and this runner's
+    already-live code index — zero logic duplication."""
+    rid = req.get("id")
+    try:
+        from webbee.coding_context import build_coding_context, detect_verify_cmd
+        ws = str(getattr(ex, "root", "") or os.getcwd())
+        ctx = build_coding_context(ws, intel=getattr(ex, "indexer", None))
+        root = ctx.get("repo_root") or ctx.get("cwd") or ws
+        ctx["verify_cmd"] = detect_verify_cmd(root)
+        say({"id": rid, "result": {"ok": True, "coding_context": ctx}})
+    except Exception as e:
+        say({"id": rid, "result": {"ok": False, "error": f"{type(e).__name__}: {e}"}})
 
 
 def _jobs_op(req: dict, ex, jobs, say) -> None:

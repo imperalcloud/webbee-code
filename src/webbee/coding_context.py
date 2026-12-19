@@ -27,10 +27,27 @@ WALK_IGNORE_DIRS = frozenset({
 })
 
 
+_HEAVY_PROFILE_KEYS = frozenset({
+    "endpoints",
+    "schemas",
+    "contract_evidence_limit",
+    "contract_evidence_complete",
+})
+
+
+def lightweight_repo_profile(profile: dict) -> dict:
+    """Return a lightweight copy of ``repo_profile`` safe for per-turn ``coding_context``:
+    keeps counts, languages, freshness, code_map, repos, test_hint_files, git_ref,
+    top_symbols, and content_digest, while stripping heavy ``endpoints`` / ``schemas``
+    arrays (fetched on demand via ``contract_slice`` or ``repo_profile``)."""
+    return {k: v for k, v in profile.items() if k not in _HEAVY_PROFILE_KEYS}
+
+
 def build_coding_context(workspace_root: str, intel=None) -> dict:
     """Snapshot handed to the cloud brain: cwd (realpath), `git status -sb`
     (empty for non-git/any error), a bounded newline-joined file tree, and —
-    when a ready intel service is injected — the precomputed repo_profile.
+    when a ready intel service is injected — the lightweight precomputed
+    repo_profile (without heavy endpoints/schemas arrays).
     The profile is READ from the already-built index (cheap); indexing never
     happens inline here."""
     cwd = os.path.realpath(workspace_root)
@@ -94,7 +111,12 @@ def build_coding_context(workspace_root: str, intel=None) -> dict:
         pass
     if intel is not None and getattr(intel, "ready", False):
         try:
-            d["repo_profile"] = intel.repo_profile()
+            try:
+                prof = intel.repo_profile(include_contracts=False)
+            except TypeError:
+                prof = intel.repo_profile()
+            if isinstance(prof, dict):
+                d["repo_profile"] = lightweight_repo_profile(prof)
         except Exception:
             pass
     return d

@@ -111,6 +111,19 @@ def test_profile_carries_content_addressed_contract_summary(tmp_path):
     assert prof["endpoints"][0]["route"] == "/v1/items"
     assert prof["schemas"][0]["name"] == "Item"
 
+    light = svc.repo_profile(include_contracts=False)
+    assert light["content_digest"] == prof["content_digest"]
+    assert light["file_count"] == prof["file_count"]
+    assert light["languages"] == prof["languages"]
+    assert light["endpoint_count"] == 1
+    assert light["schema_count"] == 1
+    assert light["index_fresh"] is True
+    assert "code_map" in light
+    assert "endpoints" not in light
+    assert "schemas" not in light
+    assert "contract_evidence_limit" not in light
+    assert "contract_evidence_complete" not in light
+
 
 # ── code graph everywhere (plan 3 Tasks 7, 9): the local workspace in the vault's graph ──
 

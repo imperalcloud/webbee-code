@@ -196,7 +196,10 @@ async def fill_home(slot, *, cfg, token_provider, slots, account_fetcher,
             bundle = resources.get(ws) or {}
             intel = bundle.get("intel")
             if intel is not None:
-                prof = intel.repo_profile()
+                try:
+                    prof = intel.repo_profile(include_contracts=False)
+                except TypeError:
+                    prof = intel.repo_profile()
                 data.intel_status = f"{prof.get('file_count', 0)} files indexed"
         except Exception:
             pass

@@ -23,6 +23,7 @@ def test_ready_line_names_the_tools_then_each_request_gets_its_answer(tmp_path):
     ], ex)
     assert code == 0
     assert out[0]["ready"] is True and "read_file" in out[0]["tools"]
+    assert out[0]["coding_context"] is True
     assert "write_file" in out[0]["writes"] and "read_file" not in out[0]["writes"]
     assert "read_file" in out[0]["plan_safe"] and "checkpoint_rollback" not in out[0]["plan_safe"]
     assert "write_file" not in out[0]["plan_safe"] and "bash" not in out[0]["plan_safe"]
@@ -80,3 +81,48 @@ def test_session_jobs_reuse_the_terminal_session_code(tmp_path):
     assert jobs._adopt.__func__ is AgentSession._adopt
     assert callable(ex.keep_on_timeout)
     assert asyncio.run(jobs.background_running()) == []
+
+
+def test_tools_serve_coding_context_returns_canonical_lightweight_snapshot(tmp_path):
+    (tmp_path / "pyproject.toml").write_text("[project]\nname='demo'\n", encoding="utf-8")
+    (tmp_path / "app.py").write_text("def hello():\n    return 1\n", encoding="utf-8")
+
+    class _FakeIntel:
+        ready = True
+
+        def repo_profile(self, *, include_contracts=True):
+            data = {
+                "repo_key": "rk_demo",
+                "content_digest": "c" * 64,
+                "file_count": 2,
+                "languages": {"python": 1},
+                "index_fresh": True,
+                "code_map": {"synced": False},
+                "test_hint_files": ["pyproject.toml"],
+                "endpoint_count": 5,
+                "schema_count": 7,
+            }
+            if include_contracts:
+                data["endpoints"] = [{"route": "/heavy"}]
+                data["schemas"] = [{"name": "Heavy"}]
+            return data
+
+    ex = LocalToolExecutor(str(tmp_path), indexer=_FakeIntel())
+    code, out = _run([{"id": "ctx1", "coding_context": True}], ex)
+    assert code == 0
+    assert out[0]["coding_context"] is True
+    res = out[1]["result"]
+    assert res["ok"] is True
+    ctx = res["coding_context"]
+    assert ctx["cwd"] == str(tmp_path.resolve())
+    assert ctx["verify_cmd"] == "pytest -q"
+    assert "client_now" in ctx
+    assert "client_os" in ctx
+    assert "read_file" in ctx["client_tools"]
+    rp = ctx["repo_profile"]
+    assert rp["endpoint_count"] == 5
+    assert rp["schema_count"] == 7
+    assert rp["content_digest"] == "c" * 64
+    assert "endpoints" not in rp
+    assert "schemas" not in rp
+

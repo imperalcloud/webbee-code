@@ -850,7 +850,7 @@ class IntelService:
         if self.index is not None:
             self.sync_vault()
 
-    def repo_profile(self) -> dict:
+    def repo_profile(self, *, include_contracts: bool = True) -> dict:
         # Snapshot under the lock, then compute everything from the
         # snapshot -- never re-touch the live dict, which apply_changes (run
         # off-loop by the watcher, F3) may be resizing concurrently.
@@ -860,17 +860,23 @@ class IntelService:
             # sections (security review 2026-11-04); other kinds are only counted
             files = [fi for fi in every if getattr(fi, "kind", "code") in ("code", "config")]
             content_hashes = sorted(fi.content_hash for fi in files if fi.content_hash)
-            endpoints = [e for fi in files for e in fi.endpoints]
-            schemas = [x for fi in files for x in fi.schemas]
+            if include_contracts:
+                endpoints = [e for fi in files for e in fi.endpoints]
+                schemas = [x for fi in files for x in fi.schemas]
+                endpoint_count = len(endpoints)
+                schema_count = len(schemas)
+            else:
+                endpoints = []
+                schemas = []
+                endpoint_count = sum(len(fi.endpoints) for fi in files)
+                schema_count = sum(len(fi.schemas) for fi in files)
         langs = Counter(fi.lang for fi in files if fi.lang != "other")
         kinds = Counter(s.kind for fi in files for s in fi.symbols)
         top = [f"{s.name} ({s.kind}) @ {s.path}:{s.start_line}"
                for fi in files[:200] for s in fi.symbols][:_MAX_PROFILE_SAMPLE]
         hints = [h for h in _TEST_HINT_FILES if os.path.exists(os.path.join(self.root, h))]
         digest = hashlib.sha256("".join(content_hashes).encode()).hexdigest()
-        endpoints.sort(key=lambda x: (x.get("route", ""), x.get("method", ""), x.get("path", "")))
-        schemas.sort(key=lambda x: (x.get("name", ""), x.get("path", "")))
-        return {
+        prof = {
             "repo_key": self.repo_key,
             "evidence_version": 1,
             "content_digest": digest,
@@ -890,20 +896,25 @@ class IntelService:
             # the cloud code map: when this session last synced it, and why the last sync failed if it did
             "code_map": self.sync_state(),
             "git_ref": self.git_ref[:12],
-            "endpoint_count": len(endpoints),
-            "schema_count": len(schemas),
-            # Account transport stays bounded; totals + cap metadata make a
-            # large repo's projection explicitly partial rather than quietly
-            # masquerading as the complete contract graph.
-            "contract_evidence_limit": _MAX_CONTRACT_EVIDENCE,
-            "contract_evidence_complete": (len(endpoints) <= _MAX_CONTRACT_EVIDENCE
-                                           and len(schemas) <= _MAX_CONTRACT_EVIDENCE),
-            "endpoints": endpoints[:_MAX_CONTRACT_EVIDENCE],
-            "schemas": schemas[:_MAX_CONTRACT_EVIDENCE],
+            "endpoint_count": endpoint_count,
+            "schema_count": schema_count,
             # a folder of repositories is no one repository: the kernel names them instead of one mixed profile
             # (live 2026-10-25: "git:" empty, 20 symbols drawn from the whole folder)
             **({"repos": sub_repositories(self.root)} if not is_repository(self.root) else {}),
         }
+        if include_contracts:
+            endpoints.sort(key=lambda x: (x.get("route", ""), x.get("method", ""), x.get("path", "")))
+            schemas.sort(key=lambda x: (x.get("name", ""), x.get("path", "")))
+            # Account transport stays bounded; totals + cap metadata make a
+            # large repo's projection explicitly partial rather than quietly
+            # masquerading as the complete contract graph.
+            prof["contract_evidence_limit"] = _MAX_CONTRACT_EVIDENCE
+            prof["contract_evidence_complete"] = (
+                endpoint_count <= _MAX_CONTRACT_EVIDENCE and schema_count <= _MAX_CONTRACT_EVIDENCE
+            )
+            prof["endpoints"] = endpoints[:_MAX_CONTRACT_EVIDENCE]
+            prof["schemas"] = schemas[:_MAX_CONTRACT_EVIDENCE]
+        return prof
 
 
 # ── code graph everywhere (plan 3 Tasks 7, 9): the local workspace in the vault's one graph ─────────

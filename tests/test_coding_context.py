@@ -48,3 +48,69 @@ def test_the_context_names_the_client_s_system(tmp_path):
     import platform
     from webbee.coding_context import build_coding_context
     assert build_coding_context(str(tmp_path))["client_os"] == platform.system()
+
+
+def test_build_coding_context_strips_heavy_contract_arrays_from_repo_profile(tmp_path):
+    class _LegacyIntel:
+        ready = True
+
+        def repo_profile(self):
+            return {
+                "repo_key": "rk",
+                "content_digest": "a" * 64,
+                "file_count": 4,
+                "languages": {"python": 4},
+                "index_fresh": True,
+                "code_map": {"synced": True},
+                "test_hint_files": ["pyproject.toml"],
+                "endpoint_count": 2,
+                "schema_count": 3,
+                "contract_evidence_limit": 5000,
+                "contract_evidence_complete": True,
+                "endpoints": [{"method": "GET", "route": "/health"}],
+                "schemas": [{"name": "Health"}],
+            }
+
+    ctx = build_coding_context(str(tmp_path), intel=_LegacyIntel())
+    rp = ctx["repo_profile"]
+    assert rp["file_count"] == 4
+    assert rp["languages"] == {"python": 4}
+    assert rp["content_digest"] == "a" * 64
+    assert rp["endpoint_count"] == 2
+    assert rp["schema_count"] == 3
+    assert rp["index_fresh"] is True
+    assert rp["code_map"] == {"synced": True}
+    assert rp["test_hint_files"] == ["pyproject.toml"]
+    assert "endpoints" not in rp
+    assert "schemas" not in rp
+    assert "contract_evidence_limit" not in rp
+    assert "contract_evidence_complete" not in rp
+
+
+def test_build_coding_context_requests_lightweight_repo_profile_from_intel(tmp_path):
+    seen_kwargs = []
+
+    class _ModernIntel:
+        ready = True
+
+        def repo_profile(self, *, include_contracts=True):
+            seen_kwargs.append(include_contracts)
+            base = {
+                "repo_key": "rk",
+                "content_digest": "b" * 64,
+                "file_count": 2,
+                "languages": {"rust": 2},
+                "endpoint_count": 1,
+                "schema_count": 1,
+            }
+            if include_contracts:
+                base["endpoints"] = [{"route": "/x"}]
+                base["schemas"] = [{"name": "X"}]
+            return base
+
+    ctx = build_coding_context(str(tmp_path), intel=_ModernIntel())
+    assert seen_kwargs == [False]
+    assert "endpoints" not in ctx["repo_profile"]
+    assert "schemas" not in ctx["repo_profile"]
+    assert ctx["repo_profile"]["endpoint_count"] == 1
+
