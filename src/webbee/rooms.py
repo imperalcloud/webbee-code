@@ -105,12 +105,12 @@ def _extract_error_message(resp) -> tuple[str, Any]:
 
 async def fetch_rooms(cfg, token_provider, *, client=None) -> dict:
     """GET /v1/agents/rooms -> ``{ok, version, rooms}``."""
-    import httpx
+    from webbee.http import bearer_headers, make_client
 
     token = await token_provider()
-    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    headers = bearer_headers(token)
     own = client is None
-    c = httpx.AsyncClient(base_url=cfg.api_url, timeout=15) if own else client
+    c = make_client(cfg, timeout=15) if own else client
     try:
         resp = await c.get("/v1/agents/rooms", headers=headers)
         if resp.status_code != 200:
@@ -133,15 +133,15 @@ async def fetch_rooms(cfg, token_provider, *, client=None) -> dict:
 
 async def fetch_session_rooms(cfg, token_provider, session_id: str, *, client=None) -> dict:
     """GET /v1/agents/rooms/of/{session_id} -> ``{ok, version, in}``."""
-    import httpx
+    from webbee.http import bearer_headers, make_client
 
     sid = str(session_id or "").strip()
     if not sid:
         return {"ok": True, "version": 0, "in": []}
     token = await token_provider()
-    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    headers = bearer_headers(token)
     own = client is None
-    c = httpx.AsyncClient(base_url=cfg.api_url, timeout=15) if own else client
+    c = make_client(cfg, timeout=15) if own else client
     try:
         resp = await c.get(f"/v1/agents/rooms/of/{sid}", headers=headers)
         if resp.status_code != 200:
@@ -178,7 +178,7 @@ async def act_room(
     ``status_code=409`` and ``detail={'conflict': True, 'version', 'rooms'}``
     on version conflict, or ``status_code=422`` with exact kernel detail).
     """
-    import httpx
+    from webbee.http import bearer_headers, make_client
 
     body: dict[str, Any] = {"op": op, "room": room, "version": int(version)}
     for k in _ALLOWED_ACT_FIELDS:
@@ -187,9 +187,9 @@ async def act_room(
             body[k] = v
 
     token = await token_provider()
-    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    headers = bearer_headers(token)
     own = client is None
-    c = httpx.AsyncClient(base_url=cfg.api_url, timeout=15) if own else client
+    c = make_client(cfg, timeout=15) if own else client
     try:
         resp = await c.post("/v1/agents/rooms/act", json=body, headers=headers)
         if resp.status_code == 200:

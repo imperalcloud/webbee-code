@@ -59,6 +59,20 @@ def build_transport(retries: int = 1):
         limits=httpx.Limits(max_keepalive_connections=20, max_connections=50, keepalive_expiry=30.0))
 
 
+def _pop_event_hooks() -> dict:
+    """Attach canonical X-Imperal-Proof signing hook (imperal_mcp.pop) to every gateway request."""
+    try:
+        from imperal_mcp.pop import async_pop_request_hook
+        return {"request": [async_pop_request_hook]}
+    except ImportError:
+        return {}
+
+
+def bearer_headers(token: str) -> dict[str, str]:
+    """Single canonical Authorization header builder for webbee HTTP callers."""
+    return {"Authorization": f"Bearer {token}"} if token else {}
+
+
 def make_client(cfg, timeout: float = 10.0):
     import httpx
     from webbee import __version__
@@ -67,6 +81,7 @@ def make_client(cfg, timeout: float = 10.0):
         timeout=timeout,
         transport=build_transport(),
         headers={"User-Agent": f"webbee/{__version__}"},
+        event_hooks=_pop_event_hooks(),
     )
 
 

@@ -454,8 +454,9 @@ class AgentSession:
         return _make
 
     async def _headers(self) -> dict:
+        from webbee.http import bearer_headers
         token = await self.token_provider()
-        return {"Authorization": f"Bearer {token}"}
+        return bearer_headers(token)
 
     async def _executor_headers(self) -> dict:
         """Auth headers plus `X-Webbee-Instance` for executor-bound endpoints
@@ -1660,9 +1661,7 @@ class AgentSession:
                     f"/v1/agent/sessions/{self.session_id}/cancel", headers=headers,
                 )
             else:
-                import httpx
-
-                async with httpx.AsyncClient(base_url=self.cfg.api_url, timeout=10) as client:
+                async with make_client(self.cfg, timeout=10) as client:
                     await client.post(
                         f"/v1/agent/sessions/{self.session_id}/cancel", headers=headers,
                     )

@@ -7,19 +7,19 @@ from __future__ import annotations
 
 
 async def _get(cfg, token_provider, path: str) -> dict:
-    import httpx
+    from webbee.http import bearer_headers, make_client
     token = await token_provider()
-    async with httpx.AsyncClient(base_url=cfg.api_url, timeout=10) as c:
-        r = await c.get(path, headers={"Authorization": f"Bearer {token}"})
+    async with make_client(cfg, timeout=10) as c:
+        r = await c.get(path, headers=bearer_headers(token))
         r.raise_for_status()
         return r.json()
 
 
 async def _post(cfg, token_provider, path: str) -> dict:
-    import httpx
+    from webbee.http import bearer_headers, make_client
     token = await token_provider()
-    async with httpx.AsyncClient(base_url=cfg.api_url, timeout=10) as c:
-        r = await c.post(path, headers={"Authorization": f"Bearer {token}"})
+    async with make_client(cfg, timeout=10) as c:
+        r = await c.post(path, headers=bearer_headers(token))
         r.raise_for_status()
         return r.json() if r.content else {}
 

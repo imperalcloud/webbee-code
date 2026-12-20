@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.7.57
+
+* Unified zero-trust & post-quantum auth transport across all CLI HTTP calls: every gateway request goes through the single `webbee.http` client owner with automatic Ed25519 + ML-DSA-65 Proof-of-Possession (`X-Imperal-PoP`) and ML-KEM-768 binding via `imperal-mcp>=0.9.35`, eliminating duplicate `httpx.AsyncClient` and manual `Bearer` header logic.
+
 ## 0.7.56
 
 * Unified lightweight `coding_context`: `repo_profile` sent in `coding_context` now carries only compact metadata (`languages`, counts, `repos`, `git_ref`, `test_hint_files`, `top_symbols`, `code_map`, `indexed_at`, `freshness`, `content_digest`) without heavy `endpoints` and `schemas` arrays (the full profile remains available on demand via `repo_profile` / `contract_slice` and vault sync).

@@ -41,13 +41,13 @@ async def _request(cfg, client, method: str, path: str, *, token: str, json=None
     Without one, fall back to today's ephemeral per-call client (unchanged
     behavior for existing callers/tests, method-for-method: GET uses .get,
     everything else uses .post with the given json body)."""
-    headers = {"Authorization": f"Bearer {token}"}
+    from webbee.http import bearer_headers, make_client
+    headers = bearer_headers(token)
     if client is not None:
         r = await client.request(method, path, json=json, headers=headers)
         r.raise_for_status()
         return r
-    import httpx
-    async with httpx.AsyncClient(base_url=cfg.api_url, timeout=10) as c:
+    async with make_client(cfg, timeout=10) as c:
         if method == "GET":
             r = await c.get(path, headers=headers)
         else:

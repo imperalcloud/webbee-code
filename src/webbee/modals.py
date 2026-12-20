@@ -395,11 +395,8 @@ def transcribe_audio_file(audio_path: str, api_url: str = "", token: str = "") -
             token = _voice_token()
 
         if not api_url:
-            try:
-                from webbee.config import Config
-                api_url = Config.from_env().api_url
-            except Exception:
-                api_url = os.environ.get("IMPERAL_API_URL", "https://auth.imperal.io")
+            from webbee.config import Config
+            api_url = Config.from_env().api_url
 
         api_url = api_url.rstrip("/")
         url = f"{api_url}/v1/voice/stt"
@@ -419,9 +416,12 @@ def transcribe_audio_file(audio_path: str, api_url: str = "", token: str = "") -
         }
 
         def _ask(tok: str):
-            hdrs = dict(headers)
-            if tok:
-                hdrs["Authorization"] = f"Bearer {tok}"
+            try:
+                from imperal_mcp.pop import auth_headers as _pop_auth_headers
+                hdrs = _pop_auth_headers(tok, "POST", "/v1/voice/stt", body, extra=headers)
+            except ImportError:
+                from webbee.http import bearer_headers
+                hdrs = {**headers, **bearer_headers(tok)}
             req = urllib.request.Request(url, data=body, headers=hdrs, method="POST")
             with urllib.request.urlopen(req, timeout=60) as resp:
                 return json.loads(resp.read().decode("utf-8"))

@@ -12,13 +12,13 @@ from __future__ import annotations
 
 
 async def _get(cfg, client, path: str, token: str):
-    headers = {"Authorization": f"Bearer {token}"}
+    from webbee.http import bearer_headers, make_client
+    headers = bearer_headers(token)
     if client is not None:
         r = await client.get(path, headers=headers)
         r.raise_for_status()
         return r
-    import httpx
-    async with httpx.AsyncClient(base_url=cfg.api_url, timeout=10) as c:
+    async with make_client(cfg, timeout=10) as c:
         r = await c.get(path, headers=headers)
         r.raise_for_status()
         return r

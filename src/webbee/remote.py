@@ -11,24 +11,24 @@ _ARG_TO_STATE = {
 
 
 async def get_remote(cfg, token_provider, session_id: str) -> dict:
-    import httpx
+    from webbee.http import bearer_headers, make_client
     token = await token_provider()
-    async with httpx.AsyncClient(base_url=cfg.api_url, timeout=10) as c:
+    async with make_client(cfg, timeout=10) as c:
         r = await c.get(f"/v1/agent/sessions/{session_id}/remote",
-                        headers={"Authorization": f"Bearer {token}"})
+                        headers=bearer_headers(token))
         r.raise_for_status()
         return (r.json() or {}).get("state", {})
 
 
 async def set_remote(cfg, token_provider, session_id: str, arg: str) -> dict:
-    import httpx
+    from webbee.http import bearer_headers, make_client
     body = _ARG_TO_STATE.get(arg)
     if body is None:
         raise ValueError(arg)
     token = await token_provider()
-    async with httpx.AsyncClient(base_url=cfg.api_url, timeout=10) as c:
+    async with make_client(cfg, timeout=10) as c:
         r = await c.put(f"/v1/agent/sessions/{session_id}/remote", json=body,
-                        headers={"Authorization": f"Bearer {token}"})
+                        headers=bearer_headers(token))
         r.raise_for_status()
         return (r.json() or {}).get("state", {})
 

@@ -34,9 +34,9 @@ def _fmt_day(iso: str) -> str:
 
 
 async def _default_get(cfg, token: str, path: str) -> dict:
-    import httpx
-    async with httpx.AsyncClient(base_url=cfg.api_url, timeout=3.0) as c:
-        r = await c.get(path, headers={"Authorization": f"Bearer {token}"})
+    from webbee.http import bearer_headers, make_client
+    async with make_client(cfg, timeout=3.0) as c:
+        r = await c.get(path, headers=bearer_headers(token))
         r.raise_for_status()
         return r.json()
 

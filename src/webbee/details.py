@@ -23,12 +23,12 @@ def format_steps(steps: list[dict]) -> str:
 
 async def fetch_step_detail(cfg, token_provider, ref: str) -> dict:
     try:
-        import httpx
+        from webbee.http import bearer_headers, make_client
 
         token = await token_provider()
-        async with httpx.AsyncClient(base_url=cfg.api_url, timeout=10) as c:
+        async with make_client(cfg, timeout=10) as c:
             r = await c.get(f"/v1/activity/steps/{ref}",
-                            headers={"Authorization": f"Bearer {token}"})
+                            headers=bearer_headers(token))
             r.raise_for_status()
             return r.json()
     except Exception:
