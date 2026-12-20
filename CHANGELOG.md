@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.7.58
+
+* Stabilized real-dock REPL tests on Windows CI: muted live `fetch_active_sessions` network lookup to dummy `http://x` in `_mute_dock_background_io` and added the missing `@_needs_posix_pipe_input` guard to `test_land_on_home_when_boot_replay_is_fresh_and_empty`.
+
 ## 0.7.57
 
 * Unified zero-trust & post-quantum auth transport across all CLI HTTP calls: every gateway request goes through the single `webbee.http` client owner with automatic Ed25519 + ML-DSA-65 Proof-of-Possession (`X-Imperal-PoP`) and ML-KEM-768 binding via `imperal-mcp>=0.9.35`, eliminating duplicate `httpx.AsyncClient` and manual `Bearer` header logic.

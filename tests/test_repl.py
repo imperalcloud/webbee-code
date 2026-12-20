@@ -2484,6 +2484,7 @@ def _mute_dock_background_io(monkeypatch):
     multi-second lifetime against `watchfiles` raising on a nonexistent
     path, `_NoopIntel.root`) just because this test drives the real dock
     instead of the fallback loop."""
+    import webbee.active_sessions as AS
     import webbee.steer as SP
     import webbee.update as UP
     from webbee.intel import watch as WATCH
@@ -2500,6 +2501,10 @@ def _mute_dock_background_io(monkeypatch):
         except asyncio.CancelledError:
             raise
 
+    async def noop_active_sessions(*a, **kw):
+        return []
+
+    monkeypatch.setattr(AS, "fetch_active_sessions", noop_active_sessions)
     monkeypatch.setattr(SP, "poll_idle_steer", noop_poller)
     monkeypatch.setattr(UP, "default_fetch", lambda: None)
     monkeypatch.setattr(WATCH, "watch_workspace", hanging_watch)
@@ -2829,6 +2834,7 @@ def _spy_slot_manager(monkeypatch):
     return created
 
 
+@_needs_posix_pipe_input
 def test_land_on_home_when_boot_replay_is_fresh_and_empty(monkeypatch):
     import sys
 
