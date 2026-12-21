@@ -2098,10 +2098,24 @@ async def run_repl(cfg, mode: str = "default", *, once: bool = False, sink=None,
                 _sink._active_tier = str(_tier)
             _sink.begin_turn()
             _note = getattr(_sink, "note", None)
+            kind = str(attach_info.get("kind") or "").strip().lower()
+            reason = str(attach_info.get("reason") or "").strip().lower()
             if _note is not None:
-                _note("⚡ attaching — a running task on this session needs this terminal")
+                if kind == "wake":
+                    if reason == "agent_message":
+                        _note("⚡ waking — a message from another agent arrived on this session")
+                    else:
+                        _note("⚡ waking — a background event woke this session")
+                else:
+                    _note("⚡ attaching — a running task on this session needs this terminal")
             task_id = str(attach_info.get("task_id") or "")
-            start_id = str(attach_info.get("last_id") or "0-0")
+            raw_last_id = str(attach_info.get("last_id") or "").strip()
+            if raw_last_id:
+                start_id = raw_last_id
+            elif kind == "wake":
+                start_id = str(getattr(slot.agent, "last_stream_id", "") or "").strip() or "0-0"
+            else:
+                start_id = "0-0"
             try:
                 text = await slot.agent.attach(_sink, task_id=task_id, start_id=start_id,
                                                marathon=not once)

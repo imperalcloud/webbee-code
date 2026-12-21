@@ -103,25 +103,8 @@ async def fetch_pending_steer(cfg, token_provider, session_id: str, *, client=No
     wraps each tick in its own try/except. `client=` reuses the repl's shared
     keep-alive client; None keeps the per-call client."""
     token = await token_provider()
-    path = f"/v1/agent/sessions/{session_id}/pending-steer"
-    params = []
-    if mode:
-        params.append(f"mode={mode}")
-    if label:
-        from urllib.parse import quote
-        params.append(f"label={quote(label)}")
-    if reader:
-        # inbox schema I v1: the item stays in flight until acked (ack_pending_steer) instead of being popped; a
-        # gateway without ack ignores both params and hands the item over destructively, as before
-        from urllib.parse import quote
-        params.append(f"ack=1&reader={quote(reader)}")
-    if caps:
-        # K2: what this reader can take beyond plain steers ("late_final": items of kind "answered"); the gateway
-        # serves such an item only to a reader that names it -- an older reader never sees one as text to run
-        from urllib.parse import quote
-        params.append(f"caps={quote(caps, safe=',')}")
-    if params:
-        path += "?" + "&".join(params)
+    from imperal_sdk.steering import pending_steer_path
+    path = pending_steer_path(session_id, mode=mode, label=label, reader=reader, caps=caps)
     r = await _request(cfg, client, "GET", path, token=token)
     return r.json() or {}
 
@@ -132,8 +115,9 @@ async def ack_pending_steer(cfg, token_provider, session_id: str, iid: str, read
     for an agent message, records the delivery with the kernel). Idempotent on the gateway. Non-swallowing like its
     siblings: the poller wraps it (an unacked item is redelivered and deduped by iid, nothing is lost)."""
     token = await token_provider()
-    r = await _request(cfg, client, "POST", f"/v1/agent/sessions/{session_id}/pending-steer/ack", token=token,
-                       json={"iid": iid, "reader": reader, "shown": shown})
+    from imperal_sdk.steering import pending_steer_ack
+    path, payload = pending_steer_ack(session_id, iid, reader, shown=shown)
+    r = await _request(cfg, client, "POST", path, token=token, json=payload)
     return bool((r.json() or {}).get("ok"))
 
 

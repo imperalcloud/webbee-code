@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.59
+
+* Unified pending-steer and ack paths on canonical `imperal_sdk.steering` (`imperal-sdk>=6.19.0`) and raised `imperal-mcp>=0.9.36` for single-source PoP/PQ signing and 409/401 refresh taxonomy.
+* Added canonical live-agents client metadata headers (`X-Surface`, `X-Client-Name`, `X-Device-Id`, `X-Device-Name`) on the single `webbee.http` transport so terminal sessions appear cleanly categorized across Panel, Desktop, and Mobile.
+* Added canonical idle wake/poke attach handling (`kind="wake"`, `reason="agent_message"`) resuming from `AgentSession.last_stream_id` instead of `"0-0"` so waking a paused terminal never replays prior turns.
+
 ## 0.7.58
 
 * Stabilized real-dock REPL tests on Windows CI: muted live `fetch_active_sessions` network lookup to dummy `http://x` in `_mute_dock_background_io` and added the missing `@_needs_posix_pipe_input` guard to `test_land_on_home_when_boot_replay_is_fresh_and_empty`.

@@ -363,6 +363,7 @@ class AgentSession:
         from webbee.instance_lock import get_instance_id
         self.instance_id: str = get_instance_id() if instance_id is None else str(instance_id)
         self.superseded: bool = False
+        self.last_stream_id: str = ""
         self._serving = asyncio.Lock()
         self._session_lock = None
         self._session_lock_sid: str = ""
@@ -1018,6 +1019,9 @@ class AgentSession:
                         frame = pull.result()
                     except StopAsyncIteration:
                         break
+                _fid = frame.get("_sse_id") if isinstance(frame, dict) else None
+                if _fid:
+                    self.last_stream_id = str(_fid)
                 ftype = frame.get("type")
 
                 if ftype == "superseded":

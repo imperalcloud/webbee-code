@@ -1228,6 +1228,32 @@ def test_attach_turn_threads_marathon_flag_matching_once_mode(monkeypatch):
     assert agent.attach_calls == [("t1", "5-0", False)]  # once=True -> marathon=False
 
 
+def test_attach_turn_handles_wake_kind_and_resumes_from_last_stream_id(monkeypatch):
+    # Canonical wake/poke nudge: gateway returns kind="wake", last_id=None, reason="agent_message".
+    # The terminal must show a waking note and resume from slot.agent.last_stream_id (not "0-0")
+    # so it never replays a prior turn's marathon_complete frame.
+    import webbee.steer as SP
+    captured = {}
+
+    async def spy_poller(cfg, token_provider, *, workspace, attach_turn=None, **kw):
+        captured["attach_turn"] = attach_turn
+
+    monkeypatch.setattr(SP, "poll_idle_steer", spy_poller)
+
+    agent = AttachAgent()
+    agent.last_stream_id = "1734700000000-4"
+    sink, agent = _run(read_line=_lines("hello", "/exit"), agent=agent)
+
+    asyncio.run(captured["attach_turn"]({
+        "task_id": "wake-task-1",
+        "last_id": None,
+        "kind": "wake",
+        "reason": "agent_message",
+    }))
+    assert agent.attach_calls == [("wake-task-1", "1734700000000-4", True)]
+    assert any("waking" in n and "another agent" in n for n in sink.notes)
+
+
 # ── W4b T5 item 3: ONE poller per SESSION slot, not one process-wide poller ──
 
 def test_two_session_slots_each_get_their_own_idle_steer_poller(monkeypatch):

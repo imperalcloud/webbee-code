@@ -81,3 +81,23 @@ def test_close_idle_connections_handles_none_and_real_httpx_client():
 
     assert asyncio.run(_run()) == 0
 
+
+def test_make_client_attaches_canonical_live_agents_metadata_headers(tmp_path, monkeypatch):
+    import webbee
+    from imperal_mcp import pop as mcp_pop
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("IMPERAL_SURFACE", raising=False)
+    monkeypatch.delenv("IMPERAL_CLIENT_NAME", raising=False)
+    mcp_pop.reset_caches_for_tests()
+    try:
+        client = make_client(Config(api_url="https://api.imperal.io", panel_url="https://panel.imperal.io"))
+        assert client.headers.get("user-agent") == f"webbee/{webbee.__version__}"
+        assert client.headers.get("x-surface") == "terminal"
+        assert client.headers.get("x-client-name") == f"webbee/{webbee.__version__}"
+        assert client.headers.get("x-device-id") == mcp_pop.get_device_id()
+        assert client.headers.get("x-device-name")
+    finally:
+        mcp_pop.reset_caches_for_tests()
+
+

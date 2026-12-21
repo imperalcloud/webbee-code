@@ -70,7 +70,25 @@ def _pop_event_hooks() -> dict:
 
 def bearer_headers(token: str) -> dict[str, str]:
     """Single canonical Authorization header builder for webbee HTTP callers."""
-    return {"Authorization": f"Bearer {token}"} if token else {}
+    try:
+        from imperal_sdk.auth.pop import bearer_headers as _sdk_bearer_headers
+        return _sdk_bearer_headers(token)
+    except ImportError:
+        return {"Authorization": f"Bearer {token}"} if token else {}
+
+
+def _client_headers(version: str) -> dict[str, str]:
+    """Default gateway headers: User-Agent + canonical live-agents client metadata."""
+    import os
+    hdrs: dict[str, str] = {"User-Agent": f"webbee/{version}"}
+    try:
+        from imperal_mcp.pop import client_meta_headers
+        surface = (os.getenv("IMPERAL_SURFACE") or "terminal").strip() or "terminal"
+        client_name = (os.getenv("IMPERAL_CLIENT_NAME") or f"webbee/{version}").strip() or f"webbee/{version}"
+        hdrs.update(client_meta_headers(surface=surface, client_name=client_name))
+    except ImportError:
+        pass
+    return hdrs
 
 
 def make_client(cfg, timeout: float = 10.0):
@@ -80,7 +98,7 @@ def make_client(cfg, timeout: float = 10.0):
         base_url=cfg.api_url,
         timeout=timeout,
         transport=build_transport(),
-        headers={"User-Agent": f"webbee/{__version__}"},
+        headers=_client_headers(__version__),
         event_hooks=_pop_event_hooks(),
     )
 
