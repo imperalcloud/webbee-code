@@ -1536,8 +1536,16 @@ class AgentSession:
                 refreshed = True
                 _fr = getattr(self.token_provider, "force_refresh", None)
                 if _fr is not None:
+                    _auth = next((v for k, v in (headers or {}).items() if str(k).lower() == "authorization"), "")
+                    _stale = _auth[7:].strip() if isinstance(_auth, str) and _auth.lower().startswith("bearer ") else None
                     try:
-                        await _fr()
+                        if _stale:
+                            try:
+                                await _fr(_stale)
+                            except TypeError:
+                                await _fr()
+                        else:
+                            await _fr()
                     except Exception:
                         pass
                 delays.insert(0, 0.0)
@@ -1584,8 +1592,16 @@ class AgentSession:
                 refreshed = True
                 _fr = getattr(self.token_provider, "force_refresh", None)
                 if _fr is not None:
+                    _auth = next((v for k, v in (headers or {}).items() if str(k).lower() == "authorization"), "")
+                    _stale = _auth[7:].strip() if isinstance(_auth, str) and _auth.lower().startswith("bearer ") else None
                     try:
-                        await _fr()
+                        if _stale:
+                            try:
+                                await _fr(_stale)
+                            except TypeError:
+                                await _fr()
+                        else:
+                            await _fr()
                     except Exception:
                         pass
                 delays.insert(0, 0.0)          # post again at once with the new token

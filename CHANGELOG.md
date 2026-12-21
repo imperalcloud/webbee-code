@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.61
+
+* Hardened terminal session refresh and SSE stream recovery on `imperal-sdk>=6.19.2` and `imperal-mcp>=0.9.38`: 401 retries now pass `stale_access_token` into single-flight token refresh to prevent double refresh and session revocation across concurrent processes.
+* Unified explicit `webbee/<version>` `User-Agent` and canonical PoP/client headers across `active_sessions`, `session`, and `stream` requests.
+
 ## 0.7.60
 
 * Unified zero-trust session refresh and cross-process token locking on canonical `imperal-sdk>=6.19.1` (`TokenManager`) and `imperal-mcp>=0.9.37`, eliminating duplicated refresh and retry logic in `webbee.tokens` and `webbee.stream`.

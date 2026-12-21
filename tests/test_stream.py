@@ -649,3 +649,76 @@ def test_stream_wake_reconnects_immediately_without_backoff(monkeypatch):
     assert seen_headers[1]["Last-Event-ID"] == "7-0"
 
 
+async def test_401_passes_stale_access_token_to_force_refresh(monkeypatch):
+    import webbee.stream as S
+
+    state = {"tok": "tok-old", "stale": []}
+    connects = {"n": 0}
+
+    async def headers():
+        return {"Authorization": f"Bearer {state['tok']}"}
+
+    async def force_refresh(stale_access_token=None):
+        state["stale"].append(stale_access_token)
+        state["tok"] = "tok-fresh"
+        return state["tok"]
+
+    def _connect(client, method, url, headers=None, **kw):
+        connects["n"] += 1
+        if connects["n"] == 1:
+            return _FakeConnectCtx(_FakeStatusSource(401))
+        return _FakeConnectCtx(_FakeFrameSource([{"id": "1-0", "data": {"type": "final", "text": "ok"}}]))
+
+    monkeypatch.setattr(S, "aconnect_sse", _connect)
+    monkeypatch.setattr(S, "_BACKOFF_BASE", 0.001)
+
+    got = []
+    async for frame in stream_frames(object(), "s1", headers, force_refresh=force_refresh):
+        got.append(frame)
+        if frame.get("type") == "final":
+            break
+    assert [f["type"] for f in got] == ["final"]
+    assert state["stale"] == ["tok-old"]
+
+
+async def test_403_html_waf_challenge_retries_as_transient(monkeypatch):
+    import webbee.stream as S
+
+    class _WafResp:
+        status_code = 403
+        headers = {"content-type": "text/html; charset=utf-8", "cf-mitigated": "challenge"}
+
+        async def aread(self):
+            return b"<!DOCTYPE html><html><title>Just a moment...</title></html>"
+
+    class _WafES:
+        response = _WafResp()
+
+        async def aiter_sse(self):
+            return
+            yield
+
+    connects = {"n": 0}
+
+    def _connect(client, method, url, headers=None, **kw):
+        connects["n"] += 1
+        if connects["n"] == 1:
+            return _FakeConnectCtx(_WafES())
+        return _FakeConnectCtx(_FakeFrameSource([{"id": "2-0", "data": {"type": "final", "text": "recovered"}}]))
+
+    monkeypatch.setattr(S, "aconnect_sse", _connect)
+    monkeypatch.setattr(S, "_BACKOFF_BASE", 0.001)
+
+    async def headers():
+        return {"Authorization": "Bearer tok"}
+
+    got = []
+    async for frame in stream_frames(object(), "s1", headers):
+        got.append(frame)
+        if frame.get("type") == "final":
+            break
+    assert connects["n"] == 2
+    assert [f["type"] for f in got] == ["final"]
+
+
+

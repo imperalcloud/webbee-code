@@ -28,12 +28,25 @@ async def fetch_active_sessions(cfg, token_provider, *, client=None) -> list[dic
     """This user's own Running coding/marathon sessions across every
     terminal/surface (gateway T2: `GET /v1/agent/sessions/active`, user JWT).
     Best-effort: ANY failure (network, auth, an older gateway without the
-    route yet) returns [] rather than raising. `client=` reuses the repl's
-    shared keep-alive AsyncClient; None falls back to a fresh per-call one
-    (same convention as sessions.py/thread.py)."""
+    route yet) returns [] rather than raising. On HTTP 401, performs one
+    single-flight ``force_refresh(stale_access_token)`` retry when supported.
+    `client=` reuses the repl's shared keep-alive AsyncClient; None falls back
+    to a fresh per-call one (same convention as sessions.py/thread.py)."""
     try:
         token = await token_provider()
-        r = await _get(cfg, client, "/v1/agent/sessions/active", token)
+        try:
+            r = await _get(cfg, client, "/v1/agent/sessions/active", token)
+        except Exception as exc:
+            resp = getattr(exc, "response", None)
+            fr = getattr(token_provider, "force_refresh", None)
+            if getattr(resp, "status_code", None) == 401 and callable(fr):
+                try:
+                    fresh = await fr(token)
+                except TypeError:
+                    fresh = await fr()
+                r = await _get(cfg, client, "/v1/agent/sessions/active", fresh)
+            else:
+                raise
         return (r.json() or {}).get("sessions", [])
     except Exception:
         return []

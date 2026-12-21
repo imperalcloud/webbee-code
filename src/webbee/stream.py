@@ -70,6 +70,43 @@ class _TransientStatus(Exception):
     catches it without catching StreamAuthError."""
 
 
+def _extract_bearer(headers: dict | None) -> str | None:
+    for k, v in (headers or {}).items():
+        if str(k).lower() == "authorization" and isinstance(v, str) and v.lower().startswith("bearer "):
+            tok = v[7:].strip()
+            return tok or None
+    return None
+
+
+async def _invoke_force_refresh(force_refresh, stale_token: str | None) -> None:
+    if stale_token is not None:
+        try:
+            await force_refresh(stale_token)
+            return
+        except TypeError:
+            pass
+    await force_refresh()
+
+
+def _is_waf_html_403(resp, body_bytes: bytes | None) -> bool:
+    """Distinguish a transient edge/Cloudflare HTML WAF 403 challenge from a real gateway 403 verdict."""
+    hdrs = getattr(resp, "headers", None)
+    if hdrs is not None:
+        try:
+            if hdrs.get("cf-mitigated"):
+                return True
+            ctype = str(hdrs.get("content-type") or "").lower()
+            if "text/html" in ctype:
+                return True
+        except Exception:
+            pass
+    if body_bytes:
+        head = body_bytes[:512].lstrip().lower()
+        if head.startswith(b"<!doctype html") or head.startswith(b"<html") or b"just a moment" in head:
+            return True
+    return False
+
+
 async def _close_response(resp) -> None:
     aclose = getattr(resp, "aclose", None)
     if callable(aclose):
@@ -108,7 +145,7 @@ async def stream_frames(client, session_id: str, headers_provider, *,
                 resp = getattr(event_source, "response", None)
                 status = getattr(resp, "status_code", 0) if resp is not None else 0
                 if status >= 400:
-                    await resp.aread()
+                    err_body = await resp.aread()
                     # FIX3: every 4xx EXCEPT 408/429 is a deterministic verdict
                     # (401 keeps its one-refresh chance first) -- 403/404 and
                     # now 400/402/405/413/422/... too must surface immediately
@@ -121,9 +158,11 @@ async def stream_frames(client, session_id: str, headers_provider, *,
                             # handles it and the one-per-window budget survives.
                             # A real logout raises NotLoggedInError here and
                             # propagates (verdict).
-                            await force_refresh()
+                            await _invoke_force_refresh(force_refresh, _extract_bearer(headers))
                             auth_retried = True
                             continue
+                        if status == 403 and _is_waf_html_403(resp, err_body if isinstance(err_body, (bytes, bytearray)) else None):
+                            raise _TransientStatus("403-waf")
                         raise StreamAuthError(f"stream {status}")
                     raise _TransientStatus(str(status))  # 5xx/408/429 → patient retry
                 # FIX4: the connect SUCCEEDED (status check passed) -- transport

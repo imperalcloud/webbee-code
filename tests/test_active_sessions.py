@@ -141,6 +141,47 @@ def test_fetch_active_sessions_reuses_given_client():
     assert out == []
 
 
+def test_fetch_active_sessions_retries_once_on_401_with_stale_token():
+    stale_seen = []
+    auth_seen = []
+
+    async def provider():
+        return "tok-old"
+
+    async def force_refresh(stale_access_token=None):
+        stale_seen.append(stale_access_token)
+        return "tok-fresh"
+
+    provider.force_refresh = force_refresh
+
+    class _Resp:
+        def __init__(self, status_code, payload):
+            self.status_code = status_code
+            self._payload = payload
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                req = httpx.Request("GET", "http://x/v1/agent/sessions/active")
+                resp = httpx.Response(self.status_code, request=req)
+                raise httpx.HTTPStatusError("401", request=req, response=resp)
+
+        def json(self):
+            return self._payload
+
+    class FakeClient:
+        async def get(self, path, headers=None):
+            auth_h = (headers or {}).get("Authorization", "")
+            auth_seen.append(auth_h)
+            if auth_h == "Bearer tok-old":
+                return _Resp(401, {})
+            return _Resp(200, {"sessions": [{"session_id": "marathon-u-r1"}]})
+
+    out = asyncio.run(fetch_active_sessions(_Cfg(), provider, client=FakeClient()))
+    assert out == [{"session_id": "marathon-u-r1"}]
+    assert stale_seen == ["tok-old"]
+    assert auth_seen == ["Bearer tok-old", "Bearer tok-fresh"]
+
+
 # ── boot_reattach_notice (pure decision logic) ────────────────────────────────
 
 def test_no_sessions_no_notice():
