@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.60
+
+* Unified zero-trust session refresh and cross-process token locking on canonical `imperal-sdk>=6.19.1` (`TokenManager`) and `imperal-mcp>=0.9.37`, eliminating duplicated refresh and retry logic in `webbee.tokens` and `webbee.stream`.
+* Attached canonical `client_meta_headers` (`X-Imperal-*` device/surface/client/protocol identity) across token refresh and stream requests for consistent local/remote/cloud classification in unified live-agents views.
+
 ## 0.7.59
 
 * Unified pending-steer and ack paths on canonical `imperal_sdk.steering` (`imperal-sdk>=6.19.0`) and raised `imperal-mcp>=0.9.36` for single-source PoP/PQ signing and 409/401 refresh taxonomy.

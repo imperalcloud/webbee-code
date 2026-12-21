@@ -49,11 +49,19 @@ def _parse_frame(sse):
 
 _TRANSIENT_4XX = (408, 429)   # request-timeout / rate-limited — retry, not a verdict
 
-try:                                   # taxonomy lands in imperal-mcp 0.5.2
-    from imperal_mcp.auth import TransientAuthError as _TransientAuth
-except ImportError:                    # older SDK: nothing to catch specially
-    class _TransientAuth(Exception):
-        ...
+_transient_auth_types: list[type[BaseException]] = []
+try:
+    from imperal_mcp.auth import TransientAuthError as _McpTransientAuth
+    _transient_auth_types.append(_McpTransientAuth)
+except ImportError:
+    pass
+try:
+    from imperal_sdk.auth import TransientAuthError as _SdkTransientAuth
+    if _SdkTransientAuth not in _transient_auth_types:
+        _transient_auth_types.append(_SdkTransientAuth)
+except ImportError:
+    pass
+_TransientAuth: tuple[type[BaseException], ...] = tuple(_transient_auth_types)
 
 
 class _TransientStatus(Exception):
@@ -209,7 +217,9 @@ async def stream_frames(client, session_id: str, headers_provider, *,
             # the server ended the response cleanly: wait before reconnecting
             await asyncio.sleep(clean_delay)
             clean_delay = min(clean_delay * 2, _CLEAN_CLOSE_MAX)
-        except (httpx.HTTPError, OSError, _TransientStatus, _TransientAuth):
+        except (httpx.HTTPError, OSError, _TransientStatus) + (
+            _TransientAuth if isinstance(_TransientAuth, tuple) else (_TransientAuth,)
+        ):
             attempt += 1
             if woke.check():
                 await close_idle_connections(client)

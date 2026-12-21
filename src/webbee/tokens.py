@@ -1,20 +1,16 @@
 """Serialized token acquisition for every webbee gateway call.
 
-The gateway rotates refresh tokens SINGLE-USE (an atomic claim revokes the
-presented token and mints a new pair) and the SDK's ensure_access_token has
-no lock: two concurrent refreshes at an access-token expiry boundary — the
-idle-steer poller vs. a starting turn, or two open terminals sharing the
-same on-disk creds — race, and the loser's refresh 401s as "session
-expired" (Valentin, live 2026-07-15, right after 0.3.7 made the poller a
-frequent caller).
+Delegates canonical zero-trust refresh, cross-process locking, 409 conflict
+retries, and sibling-rotation adoption to ``imperal_mcp.auth`` /
+``imperal_sdk.auth.session.TokenManager``.
 
-Two-layer guard:
-  * an asyncio.Lock serializes ALL in-process acquisitions (poller / boot
-    replay / turns never refresh concurrently);
-  * on failure, ONE short-delay retry — ensure_access_token re-reads the
-    creds file, so when a SIBLING terminal won the race and saved the
-    rotated pair, the retry succeeds from its fresh refresh token. A real
-    logged-out state still fails (both attempts), just ~0.6s later.
+Adds three thin process-local guarantees on top of any ``auth`` module:
+  * a per-event-loop ``asyncio.Lock`` (safe across ephemeral/bridged loops);
+  * tracks ``last_issued`` access token and forwards it as ``stale_access_token``
+    on ``force_refresh()`` so concurrent 401 handlers adopt a token already
+    rotated on disk instead of double-rotating the refresh chain;
+  * never retries confirmed ``TerminalAuthError`` / ``NotLoggedInError``
+    verdicts (while preserving one short retry for transient/legacy errors).
 """
 from __future__ import annotations
 
@@ -23,31 +19,62 @@ import inspect
 
 _RETRY_DELAY_S = 0.6
 
-_lock = asyncio.Lock()
+_loop_locks: dict[int, asyncio.Lock] = {}
+
+
+def _get_loop_lock() -> asyncio.Lock:
+    loop = asyncio.get_running_loop()
+    lid = id(loop)
+    lock = _loop_locks.get(lid)
+    if lock is None:
+        if len(_loop_locks) > 16:
+            _loop_locks.clear()
+        lock = asyncio.Lock()
+        _loop_locks[lid] = lock
+    return lock
+
+
+def _is_terminal_auth_error(exc: BaseException) -> bool:
+    name = type(exc).__name__
+    return name in ("NotLoggedInError", "TerminalAuthError")
 
 
 def make_token_provider(cfg, auth):
     """The ONE token_provider factory the REPL/marathon paths share."""
+    params = inspect.signature(auth.ensure_access_token).parameters
+    _has_force = "force" in params
+    _has_stale = "stale_access_token" in params
+    last_issued: dict[str, str | None] = {"token": None}
 
     async def token_provider() -> str:
-        async with _lock:
+        async with _get_loop_lock():
             try:
-                return await auth.ensure_access_token(cfg)
-            except Exception:
+                tok = await auth.ensure_access_token(cfg)
+            except Exception as exc:
+                if _is_terminal_auth_error(exc):
+                    raise
                 await asyncio.sleep(_RETRY_DELAY_S)
-                return await auth.ensure_access_token(cfg)
+                tok = await auth.ensure_access_token(cfg)
+            last_issued["token"] = tok
+            return tok
 
-    _has_force = "force" in inspect.signature(auth.ensure_access_token).parameters
+    async def force_refresh(stale_access_token: str | None = None) -> str:
+        """ONE serialized forced refresh — the stream/tool 401 path.
 
-    async def force_refresh() -> str:
-        """ONE serialized forced refresh — the stream's 401 path (an access
-        token that looks locally valid but the gateway already revoked/rotated
-        it). Same lock as every acquisition; imperal-mcp < 0.5.2 (no force=)
-        degrades to a normal acquisition, which is still the pre-W1 behavior."""
-        async with _lock:
-            if _has_force:
-                return await auth.ensure_access_token(cfg, force=True)
-            return await auth.ensure_access_token(cfg)
+        Passes ``stale_access_token`` so ``imperal_sdk.auth.session.TokenManager``
+        adopts an already-rotated sibling token on disk instead of forcing a
+        redundant rotation that triggers 409/reuse-detection.
+        """
+        async with _get_loop_lock():
+            stale = stale_access_token if stale_access_token is not None else last_issued["token"]
+            if _has_force and _has_stale:
+                tok = await auth.ensure_access_token(cfg, force=True, stale_access_token=stale)
+            elif _has_force:
+                tok = await auth.ensure_access_token(cfg, force=True)
+            else:
+                tok = await auth.ensure_access_token(cfg)
+            last_issued["token"] = tok
+            return tok
 
     token_provider.force_refresh = force_refresh
     return token_provider
