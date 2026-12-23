@@ -131,7 +131,9 @@ def _write_text(p: str, text: str, eol: str = "\n") -> None:
 
 
 def _stop_group(proc, posix: bool) -> None:
-    """Stop a command and every process it started: SIGTERM to its group, SIGKILL 3 s later (Windows: kill it)."""
+    """Stop a command and every process it started: SIGTERM to its group, SIGKILL 3 s later
+    (Windows: taskkill /F /T /PID to terminate the whole process tree so grandchildren never
+    keep stdout pipes open, with fallback to proc.kill())."""
     import signal
     try:
         if posix:
@@ -141,7 +143,23 @@ def _stop_group(proc, posix: bool) -> None:
             except subprocess.TimeoutExpired:
                 os.killpg(proc.pid, signal.SIGKILL)
         else:
-            proc.kill()
+            pid = getattr(proc, "pid", None)
+            if pid:
+                try:
+                    subprocess.run(
+                        ["taskkill", "/F", "/T", "/PID", str(pid)],
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        timeout=5,
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                    )
+                except (OSError, subprocess.SubprocessError):
+                    pass
+            try:
+                proc.kill()
+            except (OSError, ProcessLookupError):
+                pass
     except (OSError, ProcessLookupError):
         pass
 
@@ -1082,6 +1100,7 @@ class LocalToolExecutor:
         env.setdefault("LC_ALL", "en_US.UTF-8")
         env.setdefault("LANG", "en_US.UTF-8")
         env.setdefault("PYTHONIOENCODING", "utf-8")
+        env.setdefault("PYTHONUTF8", "1")
 
         # Its own process group (2026-10-30 review: a timeout killed only /bin/sh -- a dev server or pytest workers it
         # started kept running, and the output gathered so far was dropped): on a timeout the whole group stops and
@@ -1106,12 +1125,15 @@ class LocalToolExecutor:
                 # runs, by a pipe as before -- only "to the background" is not there for it
                 held = None
         if held is None:
+            win_flags = (
+                getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+                | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            )
             proc = subprocess.Popen(
                 [git_bash, "-c", a["command"]] if git_bash else a["command"], shell=not git_bash, cwd=self.root,
                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env,
                 **({"executable": shell_bin} if shell_bin else {}),
-                **({"start_new_session": True} if posix else
-                   {"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)}))
+                **({"start_new_session": True} if posix else {"creationflags": win_flags}))
         with self._running_lock:
             self._running.add(proc)
             if held is not None:

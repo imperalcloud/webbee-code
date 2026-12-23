@@ -1497,8 +1497,11 @@ class AgentSession:
         except Exception:
             pass                             # fail-soft: the poller's own dedup (first_showing) still holds
 
-    _result_delays = (0.5, 2.0, 5.0)   # class attr — tests override per instance
-    _ack_delays = (0.2, 0.8)           # class attr — tests override per instance
+    # Patient delivery backoff (~85s total, aligned with Desktop agent.rs ~90s):
+    # survives gateway deploys, transient Wi-Fi/NAT drops, and laptop wakeups without
+    # losing tool results. Tests override per-instance to (0.0, ...).
+    _result_delays = (0.5, 1.5, 3.0, 5.0, 10.0, 15.0, 20.0, 30.0)
+    _ack_delays = (0.2, 0.8, 2.0)      # class attr — tests override per instance
     _ack_timeout = 5.0                 # the word is small; a slow post must not hold the tool back
 
     async def _post_ack(self, client, session_id: str, req_id) -> bool:
@@ -1531,6 +1534,8 @@ class AgentSession:
             if status == 409:
                 self.superseded = True
                 self.release_session_lock()
+                return False
+            if status == 410:
                 return False
             if status == 401 and not refreshed:
                 refreshed = True
@@ -1586,6 +1591,9 @@ class AgentSession:
             if status == 409:
                 self.superseded = True
                 self.release_session_lock()
+                return False
+            if status == 410:
+                # Turn already closed on the gateway/kernel — stop cleanly without a bogus fallback POST.
                 return False
             last = f"{status} {getattr(r, 'reason_phrase', '') or ''}".strip()
             if status == 401 and not refreshed:

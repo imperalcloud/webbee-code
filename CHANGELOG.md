@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.62
+
+* Hardened `webbee tools-serve` JSON-lines protocol stability for Desktop and Windows: added `{"ping": true}` liveness probe (advertised in `ready`), forced UTF-8 stdio, isolated protocol `stdout` from stray `print()` calls (routed to `stderr`), separated concurrent read and serialized write worker pools, bounded shadow git startup with async attach, and guarded writes against `BrokenPipeError`.
+* Hardened Windows command execution in `LocalToolExecutor`: added `PYTHONUTF8=1`, `CREATE_NO_WINDOW`, and process-tree termination via `taskkill /F /T /PID` in `_stop_group`.
+* Aligned terminal tool-result and ack delivery backoff (`_result_delays` ~85s, `_ack_delays`) with Desktop to survive gateway deploys and transient drops, and stopped retrying cleanly on HTTP `410` when a turn is already closed.
+
 ## 0.7.61
 
 * Hardened terminal session refresh and SSE stream recovery on `imperal-sdk>=6.19.2` and `imperal-mcp>=0.9.38`: 401 retries now pass `stale_access_token` into single-flight token refresh to prevent double refresh and session revocation across concurrent processes.

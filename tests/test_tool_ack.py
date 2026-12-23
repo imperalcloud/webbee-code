@@ -427,3 +427,42 @@ def test_silence_clock_does_not_trip_while_local_tool_runs(monkeypatch):
     out = asyncio.run(s._serve_stream(sink, _Client(), "sid1", "0-0", "OURS", _Exec()))
     assert out == "done"
     assert notes == []
+
+
+def test_post_ack_and_result_stop_cleanly_on_410_without_fallback_note():
+    """HTTP 410 (turn closed on gateway/kernel) must exit immediately without retries or bogus fallback POST."""
+    import webbee.session as S
+
+    s = S.AgentSession(cfg=None, token_provider=None, workspace_root=".")
+
+    async def _tok():
+        return "tok"
+
+    s.token_provider = _tok
+    s._ack_delays = (0.0, 0.0)
+    s._result_delays = (0.0, 0.0)
+    posts = []
+
+    class _Client:
+        async def post(self, url, json=None, headers=None):
+            posts.append(json)
+            return type("_R", (), {"status_code": 410, "reason_phrase": "Gone"})()
+
+    assert asyncio.run(s._post_ack(_Client(), "sid1", "r1")) is False
+    assert len(posts) == 1
+
+    posts.clear()
+    notes = []
+    sink = type("_S", (), {"note": lambda self, t: notes.append(t)})()
+    assert asyncio.run(s._post_result(_Client(), "sid1", {"req_id": "r1", "result": {"ok": True}}, sink=sink, tool="bash")) is False
+    assert len(posts) == 1
+    assert notes == []
+
+
+def test_default_result_and_ack_retry_windows_are_patient():
+    """Default retry budgets survive gateway deploys and short network drops (~85s result, >=3 ack retries)."""
+    import webbee.session as S
+
+    assert sum(S.AgentSession._result_delays) >= 80.0
+    assert len(S.AgentSession._ack_delays) >= 3
+

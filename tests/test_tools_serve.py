@@ -126,3 +126,168 @@ def test_tools_serve_coding_context_returns_canonical_lightweight_snapshot(tmp_p
     assert "endpoints" not in rp
     assert "schemas" not in rp
 
+
+def test_ping_and_read_do_not_stall_behind_running_write_tool(tmp_path):
+    """Inline ping and read_pool must answer immediately even while write_pool is busy with bash."""
+    import queue
+    import threading
+
+    bash_started = threading.Event()
+    bash_release = threading.Event()
+    in_q: queue.Queue = queue.Queue()
+    out_q: queue.Queue = queue.Queue()
+
+    class _LiveStdin:
+        def __iter__(self):
+            while True:
+                item = in_q.get()
+                if item is None:
+                    return
+                yield item
+
+    class _LiveStdout:
+        def write(self, s):
+            for line in s.splitlines():
+                if line.strip():
+                    out_q.put(json.loads(line))
+            return len(s)
+
+        def flush(self):
+            pass
+
+    class _Ex(LocalToolExecutor):
+        def run(self, tool, args):
+            if tool == "bash":
+                bash_started.set()
+                assert bash_release.wait(5), "test never released bash"
+                return {"ok": True, "content": "bash done"}
+            return super().run(tool, args)
+
+    (tmp_path / "note.txt").write_text("hello-utf8-привет\n", encoding="utf-8")
+    ex = _Ex(str(tmp_path))
+    result_code: list[int] = []
+    t = threading.Thread(
+        target=lambda: result_code.append(serve(str(tmp_path), stdin=_LiveStdin(), stdout=_LiveStdout(), executor=ex)),
+        daemon=True,
+    )
+    t.start()
+
+    ready = out_q.get(timeout=5)
+    assert ready["ready"] is True
+    assert ready["ping"] is True
+
+    in_q.put(json.dumps({"id": "w1", "tool": "bash", "args": {"command": "echo hi"}}) + "\n")
+    assert bash_started.wait(5)
+
+    # While bash holds write_pool, both ping and read_file must answer immediately.
+    in_q.put(json.dumps({"id": "p1", "ping": True}) + "\n")
+    in_q.put(json.dumps({"id": "r1", "tool": "read_file", "args": {"path": "note.txt"}}) + "\n")
+
+    got = {}
+    for _ in range(2):
+        msg = out_q.get(timeout=3)
+        got[msg["id"]] = msg["result"]
+
+    assert got["p1"] == {"ok": True, "alive": True}
+    assert got["r1"]["ok"] is True
+    assert "hello-utf8-привет" in str(got["r1"]["content"])
+
+    bash_release.set()
+    w1 = out_q.get(timeout=3)
+    assert w1["id"] == "w1" and w1["result"]["ok"] is True
+
+    in_q.put(None)
+    t.join(timeout=5)
+    assert result_code == [0]
+
+
+def test_stray_stdout_print_is_redirected_to_stderr_when_using_sys_stdio(tmp_path, monkeypatch):
+    """Noisy print() inside a tool must never corrupt the JSON-lines protocol on real stdout."""
+    import sys
+
+    proto_buf = io.StringIO()
+    err_buf = io.StringIO()
+    in_buf = io.StringIO(json.dumps({"id": "r1", "tool": "noisy", "args": {}}) + "\n")
+
+    class _NoisyEx(LocalToolExecutor):
+        def run(self, tool, args):
+            print("NOISY LIBRARY WARNING")
+            return {"ok": True, "content": "clean"}
+
+    monkeypatch.setattr(sys, "stdin", in_buf)
+    monkeypatch.setattr(sys, "stdout", proto_buf)
+    monkeypatch.setattr(sys, "stderr", err_buf)
+
+    code = serve(str(tmp_path), executor=_NoisyEx(str(tmp_path)))
+    assert code == 0
+    lines = [json.loads(x) for x in proto_buf.getvalue().splitlines() if x.strip()]
+    assert lines[0]["ready"] is True
+    assert lines[1] == {"id": "r1", "result": {"ok": True, "content": "clean"}}
+    assert "NOISY LIBRARY WARNING" in err_buf.getvalue()
+    assert sys.stdout is proto_buf  # restored on exit
+
+
+def test_slow_shadow_does_not_block_build_executor_and_attaches_when_ready(tmp_path, monkeypatch):
+    """A slow shadow git init must not block tools-serve startup; it attaches asynchronously once ready."""
+    import asyncio
+    import time
+    import webbee.boot as boot
+    import webbee.tools_serve as ts
+
+    release = asyncio.Event()
+    sentinel_shadow = object()
+
+    async def _slow_shadow(cfg, workspace, factory):
+        await asyncio.sleep(0.15)
+        return sentinel_shadow
+
+    monkeypatch.setattr(boot, "start_shadow", _slow_shadow)
+    monkeypatch.setattr(ts, "_SHADOW_START_TIMEOUT_S", 0.03)
+    monkeypatch.setenv("WEBBEE_INTEL", "0")
+
+    t0 = time.monotonic()
+    ex = ts.build_executor(str(tmp_path), ts._Token(""))
+    elapsed = time.monotonic() - t0
+    assert elapsed < 0.5
+    assert ex.shadow is None
+
+    deadline = time.monotonic() + 2.0
+    while ex.shadow is None and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert ex.shadow is sentinel_shadow
+
+
+def test_windows_stop_group_kills_whole_tree_and_falls_back_to_proc_kill(monkeypatch):
+    """Windows _stop_group must run taskkill /F /T /PID to close grandchild pipes and fall back cleanly."""
+    import subprocess
+    from webbee import tools as T
+
+    calls = []
+
+    def _fake_run(cmd, **kw):
+        calls.append((cmd, kw))
+        return subprocess.CompletedProcess(cmd, 0)
+
+    class _Proc:
+        pid = 4242
+        killed = 0
+
+        def kill(self):
+            self.killed += 1
+
+    monkeypatch.setattr(subprocess, "run", _fake_run)
+    p = _Proc()
+    T._stop_group(p, posix=False)
+    assert calls and calls[0][0] == ["taskkill", "/F", "/T", "/PID", "4242"]
+    assert p.killed == 1
+
+    # Fallback when taskkill is missing or errors
+    def _missing(*a, **kw):
+        raise FileNotFoundError("no taskkill")
+
+    monkeypatch.setattr(subprocess, "run", _missing)
+    p2 = _Proc()
+    T._stop_group(p2, posix=False)
+    assert p2.killed == 1
+
+
