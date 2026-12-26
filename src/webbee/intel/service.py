@@ -314,6 +314,11 @@ class IntelService:
         self._sync_taken = 0               # requests the worker took, numbered
         self._sync_done = 0                # the last one it finished
         self._sync_out: dict = {}          # what that one returned
+        # 401 circuit-breaker: stops cyclic POST /v1/memory/code/sync/plan 401 storms
+        # after session expiry/revocation; automatically resets when credentials file changes.
+        self._auth_backoff_until = 0.0
+        self._auth_fail_count = 0
+        self._auth_creds_sig: tuple[int, int] | None = None
 
     @property
     def ready(self) -> bool:
@@ -660,11 +665,48 @@ class IntelService:
             self.last_sync_error = self.last_sync_error or "no repository of this folder reached the code map"
         return out
 
+    @staticmethod
+    def _creds_sig() -> tuple[int, int] | None:
+        """Return (mtime_ns, size) of Imperal credentials file to detect re-login."""
+        for p in (
+            os.environ.get("IMPERAL_CREDENTIALS_PATH", ""),
+            os.path.expanduser("~/.config/imperal/credentials.json"),
+            os.path.expanduser("~/.imperal/credentials.json"),
+        ):
+            if not p:
+                continue
+            try:
+                st = os.stat(p)
+                return (int(st.st_mtime_ns), int(st.st_size))
+            except OSError:
+                continue
+        return None
+
+    @staticmethod
+    def _is_auth_401(exc: BaseException) -> bool:
+        if getattr(exc, "status_code", None) == 401:
+            return True
+        name = type(exc).__name__
+        if name in ("ImperalAuthError", "AuthError"):
+            return True
+        msg = str(exc)
+        return "-> 401" in msg or "HTTP 401" in msg or "status 401" in msg
+
     def _sync_root(self, root: str, rels=None, history: bool = True) -> dict:
         """One repository (``root``) into the vault: every indexable file, or ``rels`` (paths under ``root``)."""
         factory = self.vault_client_factory
         with self._sync_lock:
-            t0 = time.monotonic()
+            now_mono = time.monotonic()
+            if self._auth_backoff_until > now_mono:
+                cur_sig = self._creds_sig()
+                if cur_sig == self._auth_creds_sig:
+                    self.last_sync_error = "code sync paused after HTTP 401 (re-login to resume)"
+                    return {}
+                # Credentials file changed on disk (user re-authenticated) -> reset circuit breaker
+                self._auth_backoff_until = 0.0
+                self._auth_fail_count = 0
+                self._auth_creds_sig = None
+            t0 = now_mono
             try:
                 from webbee.repo import compute_repo_key
 
@@ -710,10 +752,20 @@ class IntelService:
                     self._synced_sigs[root] = (sig, str(out["repo_key"]), time.time())
                 elif rels is not None:
                     self._synced_sigs.pop(root, None)       # changed files went: the next full sync asks the cloud
+                self._auth_fail_count = 0
+                self._auth_backoff_until = 0.0
+                self._auth_creds_sig = None
             except asyncio.CancelledError:      # the session's loop ended under the send: not a failure (2026-11-15)
                 return {}
             except Exception as exc:
-                log.warning("code sync to the vault failed: %s", exc)
+                if self._is_auth_401(exc):
+                    self._auth_fail_count += 1
+                    delay = min(3600.0, 60.0 * (2 ** min(self._auth_fail_count - 1, 6)))
+                    self._auth_backoff_until = time.monotonic() + delay
+                    self._auth_creds_sig = self._creds_sig()
+                    log.warning("code sync auth 401; pausing retries for %.0fs: %s", delay, exc)
+                else:
+                    log.warning("code sync to the vault failed: %s", exc)
                 self.last_sync_error = f"{type(exc).__name__}: {exc}"[:300]
                 return {}
             self.last_sync = out

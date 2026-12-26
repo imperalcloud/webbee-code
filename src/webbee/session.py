@@ -1294,6 +1294,32 @@ class AgentSession:
                         except Exception:
                             pass
 
+                elif ftype == "user_message":
+                    # Block 1 realtime steer sync: a remote surface (Desktop, iOS, Panel, Telegram)
+                    # steered this live terminal session; render it cleanly via foreign_turn (deduped).
+                    _um_surface = str(frame.get("surface") or "").strip()
+                    _um_text = str(frame.get("text") or frame.get("content") or "").strip()
+                    _um_id = str(frame.get("client_msg_id") or frame.get("id") or frame.get("turn_id") or "")
+                    _seen_um = getattr(sink, "_seen_remote_user_msgs", None)
+                    if _seen_um is None:
+                        _seen_um = set()
+                        setattr(sink, "_seen_remote_user_msgs", _seen_um)
+                    if (
+                        _um_text
+                        and _um_surface not in ("", "terminal")
+                        and (not _um_id or _um_id not in _seen_um)
+                    ):
+                        if _um_id:
+                            if len(_seen_um) > 512:
+                                _seen_um.clear()
+                            _seen_um.add(_um_id)
+                        _ft = getattr(sink, "foreign_turn", None)
+                        if _ft is not None:
+                            try:
+                                _ft(_um_surface, "user", _um_text)
+                            except Exception:
+                                pass
+
                 elif ftype == "agent_message_sent":  # this session's agent wrote to another session
                     _sent = getattr(sink, "agent_sent", None)
                     if _sent is not None:
