@@ -27,13 +27,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macOS on its supported arm64 label (macos-14 is retired). Its second check runs in `check-macos-second`
-        # below, after these: this account waits ~10 minutes for one macOS machine and a job without a machine for 15
-        # minutes is dropped - two macOS checks at once lost the second every time (12-14)
-        os: [windows-latest, macos-15, ubuntu-latest]
+        # macOS on the separate Intel x86_64 runner pool (`macos-15-intel`): GitHub's arm64 `macos-15`/`macos-latest`
+        # pool suffers capacity exhaustion and cancels after 15m ("not acquired by Runner of type hosted").
+        # The second Python version still runs sequentially in `check-macos-second` to avoid macOS runner contention.
+        os: [windows-latest, macos-15-intel, ubuntu-latest]
         python: ["3.11", "3.12"]
         exclude:
-          - os: macos-15
+          - os: macos-15-intel
             python: "3.12"
     runs-on: ${{ matrix.os }}
     env:
@@ -118,7 +118,7 @@ jobs:
     needs: check
     strategy:
       matrix:
-        os: [macos-15]
+        os: [macos-15-intel]
         python: ["3.12"]
     runs-on: ${{ matrix.os }}
     env:
