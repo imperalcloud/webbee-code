@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.63
+
+* Added rendering for steered `user_message` frames in terminal sessions and hardened code-index sync backoff on auth failures.
+* Upgraded minimum dependencies to `imperal-sdk>=6.19.7` and `imperal-mcp>=0.9.39`.
+
 ## 0.7.62
 
 * Hardened `webbee tools-serve` JSON-lines protocol stability for Desktop and Windows: added `{"ping": true}` liveness probe (advertised in `ready`), forced UTF-8 stdio, isolated protocol `stdout` from stray `print()` calls (routed to `stderr`), separated concurrent read and serialized write worker pools, bounded shadow git startup with async attach, and guarded writes against `BrokenPipeError`.
