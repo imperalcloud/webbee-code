@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.64
+
+* Removed remaining `Guide` / `Гид` branding across terminal UI, i18n, and activity footers (Webbee only).
+* Aligned background tasks (`/v1/tasks`) and agent rooms (`/v1/agents/rooms`) CLI clients with the canonical Auth Gateway contracts.
+
 ## 0.7.63
 
 * Added rendering for steered `user_message` frames in terminal sessions and hardened code-index sync backoff on auth failures.
