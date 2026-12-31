@@ -498,8 +498,19 @@ class AgentSession:
             async with self._http_client(timeout=20) as client:
                 kw = {"timeout": 20} if isinstance(client, httpx.AsyncClient) else {}
                 resp = await client.post(f"/v1/agent/sessions/{sid}/jobs/{door}", json=body, headers=headers, **kw)
-            got = resp.json() if resp.status_code == 200 else None
-            return got if isinstance(got, dict) else None
+            if resp.status_code == 200:
+                got = resp.json()
+                return got if isinstance(got, dict) else None
+            if door == "adopt":
+                detail = ""
+                try:
+                    err_body = resp.json()
+                    if isinstance(err_body, dict):
+                        detail = str(err_body.get("detail") or err_body.get("error") or "").strip()
+                except Exception:
+                    pass
+                return {"ok": False, "error": detail or f"HTTP {resp.status_code}", "status_code": resp.status_code}
+            return None
         except Exception:
             return None
 

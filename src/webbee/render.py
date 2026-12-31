@@ -797,7 +797,7 @@ class RichSink:
         trailing = i18n.t("waiting_reply", lang=lang) if _awaits_reply else ""
         badge = None
         if _answered_by == "guide":
-            badge = (i18n.t("speaker_guide", lang=lang), "brand")
+            badge = (i18n.t("speaker_webbee", lang=lang), "brand")
         else:
             _known_tiers = ("webbeesmart", "supersmart", "ultrasmart")
             _speaker_tier = (
@@ -1343,16 +1343,8 @@ class RichSink:
         if getattr(self, "_step_gap", False):
             self.console.print()
         head = Text()
-        if phase == "beat":
-            # a beat is the Guide's course remark, not Webbee's own words (owner 2026-12-05: "✦ Webbee: Снова
-            # отвлеклась…" read as her voice): under the Guide's own name, star and colour, its words plain text --
-            # never a log's gray (owner 2026-12-05, later: "рендерится серым ... путаешь с логом")
-            guide_s = self._style("guide")
-            head.append(f"{GLYPHS['guide']} ", style=guide_s)
-            head.append(i18n.t("speaker_guide", lang=lang), style=guide_s)
-        else:
-            head.append(f"{GLYPHS['brand']} ", style=brand_s)
-            head.append(i18n.t("speaker_webbee", lang=lang), style=brand_s)
+        head.append(f"{GLYPHS['brand']} ", style=brand_s)
+        head.append(i18n.t("speaker_webbee", lang=lang), style=brand_s)
         if phase == "ack_steer":
             head.append(f" · {i18n.t('guide_ack_steer', lang=lang)}", style=muted_s)
         head.append(f" · {t_now}", style=muted_s)

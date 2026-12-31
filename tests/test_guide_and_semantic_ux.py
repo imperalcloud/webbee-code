@@ -210,18 +210,22 @@ def test_user_echo_tints_prompt_arrow_by_active_mode(mode: str, expected_rgb: st
     assert expected_rgb in raw
 
 
-def test_end_turn_footer_shows_guide_badge_when_answered_by_guide():
+def test_end_turn_footer_shows_webbee_badge_when_answered_by_guide():
     sink_ru, buf_ru = _make_sink(width=90, color_mode="truecolor", lang="ru")
     sink_ru.begin_turn()
     sink_ru._answered_by = "guide"
     sink_ru.end_turn("Привет!")
-    assert "Гид" in buf_ru.getvalue()
+    raw_ru = buf_ru.getvalue()
+    assert "Webbee" in raw_ru
+    assert "Гид" not in raw_ru
 
     sink_en, buf_en = _make_sink(width=90, color_mode="truecolor", lang="en")
     sink_en.begin_turn()
     sink_en._answered_by = "guide"
     sink_en.end_turn("Hi!")
-    assert "Guide" in buf_en.getvalue()
+    raw_en = buf_en.getvalue()
+    assert "Webbee" in raw_en
+    assert "Guide" not in raw_en
 
 
 def test_agent_session_advertises_guide_inline_and_dispatches_guide_and_final_meta(monkeypatch):
@@ -486,9 +490,9 @@ def test_k90_long_guide_reply_600_chars_no_duplicate_and_guide_badge():
     """k90: long ~620-char direct Guide reply streamed via answer_delta + final renders once without truncation or duplicate."""
     long_reply = (
         "Разобрала всю картину по стопке k89–k92 и клиентской части терминала. "
-        "Во-первых, раннее чтение намерения в k89 запускает вступительную реплику Гида параллельно сборке каталога, "
+        "Во-первых, раннее чтение намерения в k89 запускает вступительную реплику Webbee параллельно сборке каталога, "
         "так что пользователь видит живую реакцию ещё до первого шага инструментов. "
-        "Во-вторых, прямой ответ Гида в k90 больше не ограничен короткой фразой и спокойно умещает содержательное "
+        "Во-вторых, прямой ответ Webbee в k90 больше не ограничен короткой фразой и спокойно умещает содержательное "
         "объяснение с фактами без искусственного обрыва на середине мысли. "
         "В-третьих, ритмичные отбивки beat в k91 идут прямо в потоке между шагами, а подтверждение уточнения ack_steer "
         "в k92 мгновенно реагирует на слово пользователя посреди хода. Всё синхронизировано и готово к проверке."
@@ -506,7 +510,8 @@ def test_k90_long_guide_reply_600_chars_no_duplicate_and_guide_badge():
     text = _pane_text(pane)
     assert text.count("Разобрала всю картину по стопке k89–k92") == 1
     assert text.count("Всё синхронизировано и готово к проверке.") == 1
-    assert "Гид" in text
+    assert "Webbee" in text
+    assert "Гид" not in text
 
 
 def test_marathon_complete_and_paused_propagate_answered_by_and_model_tier(monkeypatch):
@@ -637,9 +642,9 @@ def test_marathon_complete_and_paused_propagate_answered_by_and_model_tier(monke
 
 
 
-def test_a_beat_is_the_guide_s_remark_not_webbee_s_words_and_shows_once_per_turn():
-    """Owner 2026-12-05: "✦ Webbee: Снова отвлеклась…" again and again read as her own voice -- a beat goes under the
-    Guide's name, quiet, and the same remark once per turn (not only when it follows itself)."""
+def test_a_beat_is_webbee_remark_and_shows_once_per_turn():
+    """Owner directive: remove all user-facing Guide/Гид mentions and show only Webbee;
+    the same beat remark still deduplicates once per turn."""
     sink, buf = _make_sink(width=90, color_mode="none", lang="ru")
     sink.begin_turn()
     sink.guide_say("Снова отвлеклась, возвращаюсь к патчу B.", phase="beat")
@@ -648,21 +653,23 @@ def test_a_beat_is_the_guide_s_remark_not_webbee_s_words_and_shows_once_per_turn
     sink.guide_say("Снова отвлеклась, возвращаюсь к патчу B.", phase="beat")
     raw = buf.getvalue()
     assert raw.count("Снова отвлеклась") == 1
-    line = [ln for ln in raw.splitlines() if "Гид" in ln]
-    assert line and "Webbee" not in line[0] and "✦" not in line[0]
+    assert "Гид" not in raw
+    assert "Guide" not in raw
+    assert "✦ Webbee" in raw
     sink.guide_say("Гляну сейчас.", phase="opening")
-    assert "✦ Webbee" in buf.getvalue()                                  # her own lead-in stays her voice
+    assert "✦ Webbee" in buf.getvalue()
 
 
-def test_the_guide_has_its_own_star_and_colour_never_a_log_s_gray():
-    """Owner 2026-12-05 (after k174-guide): "Гид ... рендерится серым вообще и его путаешь с логом" -- a beat carries
-    the Guide's own star and violet, its words in plain text; Webbee keeps her gold star."""
+def test_beat_uses_brand_gold_star_and_plain_text_never_log_gray():
+    """Beats render under Webbee with brand gold star and plain text body (never log gray, never Guide/Гид)."""
     sink, buf = _make_sink(width=90, color_mode="truecolor", lang="ru")
     sink.begin_turn()
     sink.guide_say("Нашла расхождение, проверяю вызывающий код.", phase="beat")
     raw = buf.getvalue()
-    head = [ln for ln in raw.splitlines() if "Гид" in ln][0]
-    assert "✧" in head and "✦" not in head
-    assert "38;2;124;58;237" in head                     # #7c3aed, the Guide's violet
+    assert "Гид" not in raw
+    assert "Guide" not in raw
+    head = [ln for ln in raw.splitlines() if "Webbee" in ln][0]
+    assert "✦" in head
+    assert "38;2;191;128;0" in head                      # #bf8000, Webbee brand gold
     body = [ln for ln in raw.splitlines() if "расхождение" in ln][0]
     assert "38;2;113;113;122" not in body               # #71717a, the muted gray of logs, is not on its words

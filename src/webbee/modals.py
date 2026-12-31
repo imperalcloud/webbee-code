@@ -874,7 +874,7 @@ def create_room_dialog(
                     hdr = f"○ {rname}"
                 if rgoal:
                     short_goal = rgoal if len(rgoal) <= 36 else rgoal[:35] + "…"
-                    hdr = f"{hdr} — {short_goal}"
+                    hdr = f"{hdr} - {short_goal}"
                 rows.append(Label(text=hdr, style="class:dialog.body"))
 
                 role_btns = []

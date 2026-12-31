@@ -8,6 +8,7 @@ Security invariant (team-work-spec-v2 §12.13.1):
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -17,6 +18,14 @@ ROOM_ROLES: tuple[str, ...] = ("master", "leads", "checks", "helps")
 
 _ROOM_SLUG_RE = re.compile(r"[^a-z0-9-]+")
 _ALLOWED_ACT_FIELDS = ("name", "goal", "board", "session", "role", "order")
+_CYRILLIC_MAP: dict[str, str] = {
+    "а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "е": "e", "ё": "e",
+    "ж": "zh", "з": "z", "и": "i", "й": "y", "к": "k", "л": "l", "м": "m",
+    "н": "n", "о": "o", "п": "p", "р": "r", "с": "s", "т": "t", "у": "u",
+    "ф": "f", "х": "h", "ц": "ts", "ч": "ch", "ш": "sh", "щ": "shch",
+    "ъ": "", "ы": "y", "ь": "", "э": "e", "ю": "yu", "я": "ya",
+    "є": "ye", "і": "i", "ї": "yi", "ґ": "g",
+}
 
 
 class RoomError(RuntimeError):
@@ -49,11 +58,44 @@ def role_label(role: str, *, lang: str | None = None) -> str:
 
 
 def sanitize_room_id(name: str) -> str:
-    """Derive a valid room id (lowercase letters, digits, hyphens, up to 40 chars)."""
+    """Derive a valid room id (lowercase ASCII letters, digits, hyphens, up to 40 chars).
+
+    Transliterates Cyrillic and strips Latin diacritics so non-ASCII room names
+    produce clean, deterministic room IDs instead of an empty slug.
+    """
     raw = str(name or "").strip().lower()
-    slug = _ROOM_SLUG_RE.sub("-", raw).strip("-")
+    translit = "".join(_CYRILLIC_MAP.get(ch, ch) for ch in raw)
+    normalized = unicodedata.normalize("NFKD", translit).encode("ascii", "ignore").decode("ascii")
+    slug = _ROOM_SLUG_RE.sub("-", normalized).strip("-")
     slug = re.sub(r"-{2,}", "-", slug)
     return slug[:40].strip("-")
+
+
+def resolve_room_id(rooms: list[dict] | None, ident: str) -> str:
+    """Resolve user input (room id, room name, or slug) against known rooms."""
+    raw = str(ident or "").strip()
+    if not raw:
+        return ""
+    items = [r for r in (rooms or []) if isinstance(r, dict)]
+    for r in items:
+        if str(r.get("id") or "") == raw:
+            return raw
+    low = raw.lower()
+    for r in items:
+        rid = str(r.get("id") or "")
+        if rid.lower() == low:
+            return rid
+    for r in items:
+        rname = str(r.get("name") or "").strip().lower()
+        if rname and rname == low:
+            return str(r.get("id") or raw)
+    slug = sanitize_room_id(raw)
+    if slug:
+        for r in items:
+            rid = str(r.get("id") or "")
+            if rid.lower() == slug:
+                return rid
+    return slug or raw
 
 
 def format_room_chip(state: RoomState | None, *, lang: str | None = None) -> tuple[str, str]:

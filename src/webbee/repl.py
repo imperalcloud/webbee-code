@@ -1929,6 +1929,9 @@ async def run_repl(cfg, mode: str = "default", *, once: bool = False, sink=None,
         if len(parts) > 1 and parts[1] == "cancel":
             sent, _said = await asyncio.to_thread(jobs.cancel, sid, job["n"])
             if sent:
+                _wake = getattr(slot, "_jobs_wake", None)
+                if _wake is not None:
+                    _wake.set()
                 _say_job(slot, job_id=job["id"], title=job.get("title") or job.get("command") or "",
                          status="cancelling",
                          body="Sent stop signal - Webbee will be notified once it ends.",
@@ -1966,6 +1969,9 @@ async def run_repl(cfg, mode: str = "default", *, once: bool = False, sink=None,
             return
         for line in said:
             _say_job(slot, line)
+        _wake = getattr(slot, "_jobs_wake", None)
+        if _wake is not None:
+            _wake.set()
 
     def _waited_s(slot: SessionSlot) -> float:
         """How long the oldest command this tab's turn waits for has run; 0 when it waits for none."""
@@ -2020,12 +2026,15 @@ async def run_repl(cfg, mode: str = "default", *, once: bool = False, sink=None,
                 raw_copy=str(ev.get("tail") or ev.get("line") or "").rstrip(),
             )
 
+        wake = asyncio.Event()
+        setattr(slot, "_jobs_wake", wake)
         slot.bg_tasks.append(asyncio.ensure_future(jobwatch.watch(
             session_id=lambda: _slot_session_id(slot),
             post=lambda sid, n, out: slot.agent.report_job(sid, n, out),
             on_event=_on_job_event,
             on_count=lambda n: setattr(slot, "jobs_running", int(n)),
-            on_rows=lambda rows: _show_jobs(slot, rows))))
+            on_rows=lambda rows: _show_jobs(slot, rows),
+            wake=wake)))
 
     async def _run_turn(slot: SessionSlot, line: str, surface: str = "", steer_iid: str = "") -> None:
         """ONE agent turn -- the typed-line path (FIX1: slot-explicit
@@ -2297,7 +2306,7 @@ async def run_repl(cfg, mode: str = "default", *, once: bool = False, sink=None,
         if not rid:
             _say(slot, "Invalid room name (use letters, digits, hyphens).")
             return
-        if slot.room_state.available is None:
+        if slot.room_state.available is not True:
             await _room_refresh_slot(slot)
         if slot.room_state.available is False:
             _say(slot, f"Rooms unavailable: {slot.room_state.error or 'gateway unreachable'}")
@@ -2319,29 +2328,30 @@ async def run_repl(cfg, mode: str = "default", *, once: bool = False, sink=None,
             _invalidate_dock()
 
     async def _room_join_slot(slot: SessionSlot, room_id: str, role: str) -> None:
-        from webbee.rooms import ROOM_ROLES, RoomError, RoomState, act_room_with_retry, role_label
+        from webbee.rooms import ROOM_ROLES, RoomError, RoomState, act_room_with_retry, resolve_room_id, role_label
         if role not in ROOM_ROLES:
             _say(slot, f"Unknown role '{role}'. Available: {', '.join(ROOM_ROLES)}")
             return
         if getattr(slot, "room_state", None) is None:
             slot.room_state = RoomState()
-        if slot.room_state.available is None:
+        if slot.room_state.available is not True:
             await _room_refresh_slot(slot)
         if slot.room_state.available is False:
             _say(slot, f"Rooms unavailable: {slot.room_state.error or 'gateway unreachable'}")
             return
+        target_room = resolve_room_id(slot.room_state.rooms, room_id)
         sid = await _slot_session_id(slot)
         if not sid:
             _say(slot, "Room error: session id unavailable.")
             return
         try:
             await act_room_with_retry(
-                cfg, token_provider, op="join", room=room_id,
+                cfg, token_provider, op="join", room=target_room,
                 version=int(slot.room_state.version or 0),
                 session=sid, role=role, client=shared_client,
             )
             await _room_refresh_slot(slot)
-            _say(slot, f"room → {room_id} · {role_label(role)}")
+            _say(slot, f"room → {target_room} · {role_label(role)}")
         except RoomError as exc:
             if exc.status_code in (0, 502, 503, 504):
                 slot.room_state.available = False
@@ -2350,26 +2360,27 @@ async def run_repl(cfg, mode: str = "default", *, once: bool = False, sink=None,
             _invalidate_dock()
 
     async def _room_leave_slot(slot: SessionSlot, room_id: str) -> None:
-        from webbee.rooms import RoomError, RoomState, act_room_with_retry
+        from webbee.rooms import RoomError, RoomState, act_room_with_retry, resolve_room_id
         if getattr(slot, "room_state", None) is None:
             slot.room_state = RoomState()
-        if slot.room_state.available is None:
+        if slot.room_state.available is not True:
             await _room_refresh_slot(slot)
         if slot.room_state.available is False:
             _say(slot, f"Rooms unavailable: {slot.room_state.error or 'gateway unreachable'}")
             return
+        target_room = resolve_room_id(slot.room_state.rooms, room_id)
         sid = await _slot_session_id(slot)
         if not sid:
             _say(slot, "Room error: session id unavailable.")
             return
         try:
             await act_room_with_retry(
-                cfg, token_provider, op="leave", room=room_id,
+                cfg, token_provider, op="leave", room=target_room,
                 version=int(slot.room_state.version or 0),
                 session=sid, client=shared_client,
             )
             await _room_refresh_slot(slot)
-            _say(slot, f"left room {room_id}")
+            _say(slot, f"left room {target_room}")
         except RoomError as exc:
             if exc.status_code in (0, 502, 503, 504):
                 slot.room_state.available = False

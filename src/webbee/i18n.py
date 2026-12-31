@@ -90,7 +90,7 @@ _CATALOG: dict[str, dict[str, str]] = {
         "empty_agent_message": "(empty agent message)",
         # Block labels: speech & question
         "speaker_webbee": "Webbee",
-        "speaker_guide": "Guide",
+        "speaker_guide": "Webbee",
         "kernel_checked": "· the kernel checked {n}",
         "proof_mode_strict": "· strict proof for this turn",
         "late_answer": "↺ a late answer to the earlier turn",
@@ -239,7 +239,7 @@ _CATALOG: dict[str, dict[str, str]] = {
         "empty_agent_message": "(пустое сообщение агента)",
         # Block labels: speech & question
         "speaker_webbee": "Webbee",
-        "speaker_guide": "Гид",
+        "speaker_guide": "Webbee",
         "kernel_checked": "· ядро проверило: {n}",
         "proof_mode_strict": "· строгая проверка в этом ходе",
         "late_answer": "↺ поздний ответ на прошлый ход",

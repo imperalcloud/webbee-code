@@ -33,7 +33,7 @@ def due(prev, state: str, now: float, heartbeat: float = HEARTBEAT_S) -> bool:
 
 async def watch(*, session_id, post, on_line=None, on_event=None, on_count=None, on_rows=None,
                 tick: float = TICK_S, heartbeat: float = HEARTBEAT_S,
-                home: str = "", _monotonic=None, _sleep=None) -> None:
+                home: str = "", wake: asyncio.Event | None = None, _monotonic=None, _sleep=None) -> None:
     """Run until cancelled. Seams, all given by the terminal's wiring:
       * session_id() -- async; the session this terminal's turns use ("" while it is not known yet);
       * post(sid, n, stdout) -- async; sends one report and returns the kernel's answer
@@ -51,8 +51,20 @@ async def watch(*, session_id, post, on_line=None, on_event=None, on_count=None,
     misses: dict = {}
     retry: dict = {}       # (sid, n) -> not before
     pruned = None
+    first_tick = True
     while True:
-        await sleep(tick)
+        if _sleep is not None or wake is None:
+            await sleep(tick)
+        else:
+            if not first_tick:
+                try:
+                    await asyncio.wait_for(wake.wait(), timeout=tick)
+                except asyncio.TimeoutError:
+                    pass
+                wake.clear()
+            else:
+                await asyncio.sleep(0)
+        first_tick = False
         try:
             if pruned is None or now() - pruned >= PRUNE_EVERY_S:
                 pruned = now()
